@@ -78,7 +78,7 @@ class AmpliSeqRequest(models.Model):
     # Command line arguments
     """
     source $CONDA/activate && nextflow run
-    /opt/nf-core-ampliseq-2.6.1/workflow/ 
+    /opt/nf-core-ampliseq-2.6.1/workflow/
     -profile singularity
     -resume 
     --input $AZ_BATCH_NODE_MOUNTS_DIR/ampliseq-191224/data/raw/fastq_gz/ 
