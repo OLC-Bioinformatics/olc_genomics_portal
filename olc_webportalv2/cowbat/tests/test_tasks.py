@@ -517,6 +517,35 @@ class RunCowbatBatchTests(TestCase):
         self.assertEqual(result["Header"]["RunName"], "Run-1")
         self.assertEqual(result["Reads"]["Read1Cycles"], 151)
 
+    def test_read_sections_parses_nextseq_sample_tables(self):
+        content = (
+            "[Header]\nRunName,Run-1\n"
+            "[BCLConvert_Settings]\nAdapterRead1,AAAA\nAdapterRead2,CCCC\n"
+            "[BCLConvert_Data]\nSample_ID,Index,Index2\n"
+            "SAMPLE1,AAAA,CCCC\n"
+            "[Cloud_Data]\nSample_ID,ProjectName,LibraryName\n"
+            "SAMPLE1,Project1,Library1\n"
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", delete=False
+        ) as sample_sheet:
+            sample_sheet.write(content)
+            path = sample_sheet.name
+
+        try:
+            result = read_sections(path)
+        finally:
+            os.unlink(path)
+
+        self.assertEqual(
+            result["BCLConvert_Data"]["SAMPLE1"]["Index"],
+            "AAAA",
+        )
+        self.assertEqual(
+            result["Cloud_Data"]["SAMPLE1"]["ProjectName"],
+            "Project1",
+        )
+
     def test_read_sections_rejects_missing_file(self):
         with self.assertRaises(FileNotFoundError):
             read_sections("/tmp/no-such-cowbat-sample-sheet.csv")

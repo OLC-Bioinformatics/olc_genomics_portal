@@ -718,13 +718,28 @@ def validate_research_files(storage, container_name, files):
                 (
                     index
                     for index, row in enumerate(rows)
-                    if row and row[0].strip().lower() == "[data]"
+                    if row
+                    and row[0].strip().lower()
+                    in ("[data]", "[bclconvert_data]")
                 ),
-                -1,
+                None,
             )
-            sample_sheet_rows = (
-                rows[data_section + 1 :] if data_section >= 0 else rows
-            )
+            if data_section is None:
+                sample_sheet_rows = rows
+            else:
+                next_section = next(
+                    (
+                        index
+                        for index in range(data_section + 1, len(rows))
+                        if rows[index]
+                        and rows[index][0].strip().startswith("[")
+                        and rows[index][0].strip().endswith("]")
+                    ),
+                    len(rows),
+                )
+                sample_sheet_rows = rows[
+                    data_section + 1 : next_section
+                ]
             header_index = next(
                 (
                     index

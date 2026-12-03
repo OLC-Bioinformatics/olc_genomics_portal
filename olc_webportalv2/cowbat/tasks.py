@@ -3051,7 +3051,7 @@ def read_sections(file_path: str) -> dict:
                     # Get the sequence ID from the column name
                     seq_id = column_name
                     # Get the header from the first cell in the row
-                    header = row[0]
+                    header = row.iloc[0]
                     # Get the cell data
                     data = row[column_name]
                     # If the sequence ID is not already in the dictionary,
