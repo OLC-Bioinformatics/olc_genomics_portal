@@ -5,55 +5,44 @@ Methods for the primer_finder app
 """
 
 # Standard imports
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-import json
 import csv
-import glob
+import json
+import logging
 import os
 import shutil
-import smtplib
 import tempfile
-from time import sleep
-from typing import (
-    Any,
-    Dict,
-    Tuple,
-    Type,
-    Union
-)
-
-# Django-related imports
-from django.conf import settings  # To access azure credentials
-from django.db.models.query import QuerySet
-
+from typing import Any, Dict, Optional, Tuple, Type, Union
 
 # Third-party imports
-from azure.storage.blob import BlockBlobService
-from azure.storage.blob import ContentSettings
-from bulk_update.helper import bulk_update
 import xlsxwriter
 
+# Django-related imports
+from django.db.models.query import QuerySet
+
+from olc_webportalv2.common.methods import send_email as send_email
+from olc_webportalv2.common.storage_client import get_storage_client
+
 # Portal-specific imports
-from olc_webportalv2.common.benchmarks import validate_benchmark_panel
-from olc_webportalv2.cowbat.methods import AzureBatch
 from olc_webportalv2.primer_finder.models import (
-    VerifierRequest,
-    VerifierPrimerSet,
-    VerifierPrimers,
-    VerifierPanel,
-    VerifierSEQID,
+    PrimerVerifierRequest,
     ValidatorPanel,
     ValidatorPrimers,
     ValidatorPrimerSet,
     ValidatorRequest,
-    ValidatorSEQID
+    ValidatorSEQID,
+    ValidatorTarget,
+    VerifierPanel,
+    VerifierPrimers,
+    VerifierPrimerSet,
+    VerifierSEQID,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def upload_primers(
     *,  # Enforce keyword arguments
-    request: Any
+    request: Any,
 ):
     """
     Create a local folder to store the batch config file, and upload the
@@ -64,11 +53,7 @@ def upload_primers(
     """
     # Set the container name appropriately
     container_name = request.container_namer()
-    run_folder = os.path.join(
-        'olc_webportalv2',
-        'media',
-        '{container_name}'.format(container_name=container_name)
-    )
+    run_folder = os.path.join('olc_webportalv2', 'media', f'{container_name}')
 
     # Create the run folder as necessary
     os.makedirs(run_folder, exist_ok=True)
@@ -77,184 +62,103 @@ def upload_primers(
     file_name = 'primers.fasta'
 
     # Create a blob service client to manipulate blobs
-    blob_client = BlockBlobService(
-        account_name=settings.AZURE_ACCOUNT_NAME,
-        account_key=settings.AZURE_ACCOUNT_KEY)
+    blob_client = get_storage_client()
 
     # Create the container
-    blob_client.create_container(container_name)
+    blob_client.ensure_container(container_name)
 
-    # Consolidated Validator requests store all submitted target primers in
-    # primer_sequences; retain the legacy single-pair fallback.
-    primer_sequences = getattr(request, 'primer_sequences', '')
-    if not primer_sequences:
-        primer_sequences = '{forward_primer}\r\n{reverse_primer}\r\n'\
-            .format(forward_primer=request.forward_primer,
-                    reverse_primer=request.reverse_primer)
+    # Create a string of the primer sequences. Only PrimerVerifierRequests
+    # have the .primer_sequences attribute
+    try:
+        primer_sequences = request.primer_sequences
+    except AttributeError:
+        primer_sequences = (
+            f'{request.forward_primer}\r\n{request.reverse_primer}\r\n'
+        )
 
     # Write the bytes-encoded primer sequences to blob storage
-    blob_client.create_blob_from_bytes(
-        container_name=container_name,
-        blob_name=file_name,
-        blob=primer_sequences.encode('utf-8'))
+    blob_client.upload_bytes(
+        container_name,
+        file_name,
+        primer_sequences.encode('utf-8'),
+    )
 
     return container_name, file_name
-
-
-def _validator_probe_records(request):
-    """Return configured target probes, or the legacy request-level probe."""
-    if isinstance(request, ValidatorRequest):
-        target_probes = []
-        for sample in request.samples.prefetch_related('targets'):
-            for target in sample.targets.all():
-                sequence = (target.probe_sequence or '').strip()
-                if sequence:
-                    target_probes.append((target.name, sequence))
-        if target_probes:
-            return target_probes
-
-    sequence = (getattr(request, 'probe_sequence', '') or '').strip()
-    return [('probe', sequence)] if sequence else []
 
 
 def upload_probe(request: ValidatorRequest):
     """
     Upload the probe sequence to blob storage
 
-    Parameters
-        request: ValidatorRequest object
+    Args:
+        request: Validator request containing the probe sequence and
+            storage-container name.
     """
     # The probe sequence is stored with a generic file name
     file_name = 'probe.fasta'
 
     # Create a blob service client to manipulate blobs
-    blob_client = BlockBlobService(
-        account_name=settings.AZURE_ACCOUNT_NAME,
-        account_key=settings.AZURE_ACCOUNT_KEY
-    )
+    blob_client = get_storage_client()
 
     # Set the container name appropriately
     container_name = request.container_namer()
 
-    probe_sequence = '\r\n'.join(
-        '>{0}\r\n{1}'.format(name, sequence)
-        for name, sequence in _validator_probe_records(request)
-    ) + '\r\n'
+    # Add a header to the probe sequence
+    probe_records = _validator_probe_records(request)
+    probe_sequence = (
+        '\r\n'.join(
+            f'>{name}\r\n{sequence}' for name, sequence in probe_records
+        )
+        + '\r\n'
+    )
 
     # Write the bytes-encoded primer sequences to blob storage
-    blob_client.create_blob_from_bytes(
-        container_name=container_name,
-        blob_name=file_name,
-        blob=probe_sequence.encode('utf-8')
+    blob_client.ensure_container(container_name)
+    blob_client.upload_bytes(
+        container_name,
+        file_name,
+        probe_sequence.encode('utf-8'),
     )
 
 
-def send_email(
-    *,  # Enforce keyword arguments
-    subject: str,
-    body: str,
-    recipient: str
-) -> None:
-    """
-    Sends an email with the given subject, body, and recipient.
-
-    If an "Access denied" SMTP data error or a "wrong version number" SMTP
-    server disconnected error occurs, the function will wait for 5 seconds and
-    then retry the operation. This retry process will happen up to 50 times.
-    If any other error occurs, it will be raised immediately.
-
-    Args:
-        subject (str): The subject of the email.
-        body (str): The body of the email.
-        recipient (str): The recipient's email address.
-
-    Raises:
-        smtplib.SMTPDataError: If an SMTP data error occurs that is not an
-        "Access denied" error.
-        smtplib.SMTPServerDisconnected: If an SMTP server disconnected error
-        occurs that is not a "wrong version number" error.
-    """
-    # Define the sender's email address
-    from_addr = \
-        'cfia.foodport.donotreply-nepasrepondre.aliport.acia@inspection.gc.ca'
-    # Define the recipient's email address
-    to_addr = recipient
-
-    # Create a MIME multipart message
-    msg = MIMEMultipart()
-    msg['From'] = from_addr
-    msg['To'] = to_addr
-    msg['Subject'] = subject
-    msg.attach(MIMEText(body, 'plain'))
-
-    # Attempt to send the email up to 50 times
-    for _ in range(50):
-        server = None
-        try:
-            # Connect to the SMTP server
-            server = smtplib.SMTP('email-smtp.ca-central-1.amazonaws.com', 587)
-
-            # Start TLS encryption
-            server.starttls()
-
-            # Login to the SMTP server
-            server.login(
-                user=os.environ.get('EMAIL_HOST_USER'),
-                password=os.environ.get('EMAIL_HOST_PASSWORD')
-            )
-
-            # Convert the message to a string
-            text = msg.as_string()
-
-            # Send the email
-            server.sendmail(from_addr, to_addr, text)
-
-            # If the email is sent successfully, break out of the loop
-            break
-        except smtplib.SMTPDataError as exc:
-            # If an SMTP data error occurs...
-            if exc.smtp_code == 554 and b"Access denied" in exc.smtp_error:
-                # If the error is an "Access denied" error, print a message
-                # and wait for 5 seconds before retrying
-                print("Access denied error occurred, retrying...")
-                sleep(5)
-            else:
-                # If it's a different error, re-raise it
-                raise
-        except smtplib.SMTPServerDisconnected as exc:
-            # If the SMTP server gets disconnected...
-            if "wrong version number" in str(exc):
-                # If the error is a "wrong version number" error, print a
-                # message, wait for 5 seconds, and reconnect to the server
-                print("Wrong version number error occurred, retrying...")
-                sleep(5)
-            else:
-                # If it's a different error, re-raise it
-                raise
-        finally:
-            # Close the connection to the SMTP server
-            server.quit()
+def _validator_probe_records(request):
+    """Return all configured target probes, or the legacy single probe."""
+    if isinstance(request, ValidatorRequest):
+        target_probes = [
+            (target.name, target.probe_sequence.strip())
+            for target in ValidatorTarget.objects.filter(
+                sample__validator_request=request
+            ).exclude(probe_sequence='')
+        ]
+        if target_probes:
+            return target_probes
+    sequence = (getattr(request, 'probe_sequence', '') or '').strip()
+    return [('probe', sequence)] if sequence else []
 
 
 def populate_primer_sets(
     *,  # Ensure that the following arguments are keyword arguments
     pk: int,
     primer_list: list,
-    model: Type[Union[VerifierPrimerSet, ValidatorPrimerSet]] =
-        VerifierPrimerSet
+    model: Type[
+        Union[VerifierPrimerSet, ValidatorPrimerSet]
+    ] = VerifierPrimerSet,
 ):
     """
     Populate the database using the PrimerSet model.
 
     Args:
-        pk (int): Primary key of the VerifierRequest.
+        pk (int): Primary key of the PrimerVerifierRequest.
         primer_list (list): List of all primer base names (e.g. LinA-F +
             LinA-R -> LinA).
         model (models.Model): PrimerSet model to populate. Default is
             VerifierPrimerSet.
     """
-    id_string = 'verifier_request_id' if model == VerifierPrimerSet \
+    id_string = (
+        'verifier_request_id'
+        if model == VerifierPrimerSet
         else 'validator_request_id'
+    )
 
     # Fetch existing primer sets in a single query
     existing_primers = model.objects.filter(**{id_string: pk}).values_list(
@@ -283,7 +187,7 @@ def populate_primer_details(
     *,  # Ensure that the following arguments are keyword arguments
     details: dict,
     query: QuerySet,
-    model: Type[Union[VerifierPrimers, ValidatorPrimers]] = VerifierPrimers
+    model: Type[Union[VerifierPrimers, ValidatorPrimers]] = VerifierPrimers,
 ):
     """
     Populate the database using the Primers model.
@@ -293,7 +197,7 @@ def populate_primer_details(
             e.g. LinA: { 'LinA-F': 'GAACGA...', 'LinA-R': 'TTTGAT...' },
             LinB: { 'LinB-F'.... }.
         query (QuerySet): PrimerSet.objects.filter(
-            verifier_request_id=verifier_request_pk). The query
+            verifier_request_id=PrimerVerifierRequest_primary_key). The query
             returns a list of the primer base names (e.g. ['LinA', 'LinB']).
         model (models.Model): PrimerSet model to populate. Default is
             VerifierPrimers.
@@ -303,8 +207,9 @@ def populate_primer_details(
 
     # Prepare a set of existing primer details for quick lookups
     existing_primer_details = set(
-        model.objects.filter(primer_id__in=query)
-        .values_list('primer_id', 'primer_header')
+        model.objects.filter(primer_id__in=query).values_list(
+            'primer_id', 'primer_header'
+        )
     )
 
     # Iterate through all the primer sets
@@ -320,8 +225,11 @@ def populate_primer_details(
             if (primer_set.pk, primer_name) not in existing_primer_details:
                 # Create a new primer object
                 new_primer_objects.append(
-                    model(primer_id=primer_set.pk, primer_header=primer_name,
-                          primer_sequence=primer_sequence)
+                    model(
+                        primer_id=primer_set.pk,
+                        primer_header=primer_name,
+                        primer_sequence=primer_sequence,
+                    )
                 )
 
     # Use bulk_create to efficiently add all new primer objects
@@ -329,76 +237,50 @@ def populate_primer_details(
 
 
 def populate_panel(
-    *,
+    *,  # Ensure that the following arguments are keyword arguments
     genera: list,
     panel_type: str,
     pk: int,
-    panel: Type[Union[VerifierPanel, ValidatorPanel]] = VerifierPanel
+    panel: Type[Union[VerifierPanel, ValidatorPanel]] = VerifierPanel,
 ):
     """
     Populate the database using the supplied panel.
 
-    Ordinary benchmarks may be used in either panel, but the same benchmark
-    may not be added to both panels. Benchmarks whose canonical identifiers
-    end with ``-exclusivity`` may only be used in the exclusivity panel.
+    Args:
+        genera (list): List of genera in the appropriate panel (e.g.
+            ['escherichia', 'listeria']).
+        panel_type (str): String of the panel type. Options are 'inclusivity'
+            and 'exclusivity'.
+        pk (int): Primary key of the PrimerVerifierRequest.
+        panel (models.Model): Panel model to populate. Default is
+            VerifierPanel.
     """
-    if panel_type not in ("inclusivity", "exclusivity"):
-        raise ValueError("Unsupported panel type: {0}".format(panel_type))
-
     id_string = (
-        "verifier_request_id" if panel == VerifierPanel else "validator_request_id"
-    )
-    opposite_panel_type = (
-        "exclusivity" if panel_type == "inclusivity" else "inclusivity"
+        'verifier_request_id'
+        if panel == VerifierPanel
+        else 'validator_request_id'
     )
 
+    # Fetch existing panels in a single query
     existing_panels = panel.objects.filter(
-        **{
-            id_string: pk,
-            "panel": panel_type,
-        }
-    ).values_list("genus", flat=True)
+        **{id_string: pk, 'panel': panel_type}
+    ).values_list('genus', flat=True)
 
-    opposite_panels = panel.objects.filter(
-        **{
-            id_string: pk,
-            "panel": opposite_panel_type,
-        }
-    ).values_list("genus", flat=True)
+    # Convert to a set for faster lookups
+    existing_panels_set = set(existing_panels)
 
-    # Existing requests may store title-case benchmark names.
-    existing_panels_set = set(
-        str(existing_panel).strip().lower() for existing_panel in existing_panels
-    )
-    opposite_panels_set = set(
-        str(opposite_panel).strip().lower() for opposite_panel in opposite_panels
-    )
-
+    # List to hold new Panel objects to be created
     new_panel_objects = []
 
     for genus in genera:
-        canonical_name = validate_benchmark_panel(
-            benchmark_name=genus, panel=panel_type
-        )
-
-        if canonical_name in opposite_panels_set:
-            raise ValueError(
-                "Benchmark dataset {0} cannot be assigned to both "
-                "inclusivity and exclusivity.".format(canonical_name)
-            )
-
-        if canonical_name not in existing_panels_set:
+        genus = genus.capitalize()
+        if genus not in existing_panels_set:
+            # Append the new Panel object to the list
             new_panel_objects.append(
-                panel(
-                    **{
-                        id_string: pk,
-                        "genus": canonical_name,
-                        "panel": panel_type,
-                    }
-                )
+                panel(**{id_string: pk, 'genus': genus, 'panel': panel_type})
             )
-            existing_panels_set.add(canonical_name)
 
+    # Bulk create new Panel objects
     if new_panel_objects:
         panel.objects.bulk_create(new_panel_objects)
 
@@ -418,97 +300,92 @@ def retrieve_panel_seqids(
 
     :return: seq_dictionary: Dictionary of genus: list of SEQIDs
     """
-    # Prefer the legacy filename, then support SEQID files named from a
-    # versioned benchmark archive such as ``bds-salmonella-1.0.0_seqids.txt``.
-    legacy_seqids_file = os.path.join(
-        run_folder, "{genus}_seqids.txt".format(genus=genus)
-    )
-    seqids_file = legacy_seqids_file
-    if not os.path.exists(seqids_file):
-        versioned_files = glob.glob(
-            os.path.join(run_folder, "{0}-*_seqids.txt".format(genus))
+    # Construct the path to the seqids.txt file
+    seqids_file = os.path.join(run_folder, f'{genus}_seqids.txt')
+
+    if not os.path.isfile(seqids_file):
+        filenames = os.listdir(run_folder) if os.path.isdir(run_folder) else []
+        versioned_files = sorted(
+            os.path.join(run_folder, filename)
+            for filename in filenames
+            if filename.startswith(f'{genus}-')
+            and filename.endswith('_seqids.txt')
         )
-
-        def version_key(path):
-            filename = os.path.basename(path)
-            version = filename[len(genus) + 1:-len('_seqids.txt')]
-            try:
-                return tuple(int(part) for part in version.split('.'))
-            except ValueError:
-                return ()
-
-        if versioned_files:
-            seqids_file = max(versioned_files, key=version_key)
-
-    # Check if the file exists
-    if not os.path.exists(seqids_file):
-        print("Warning: {seqids} not found.".format(seqids=seqids_file))
-        return seq_dictionary
+        if len(versioned_files) == 1:
+            seqids_file = versioned_files[0]
+        elif versioned_files:
+            raise ValueError(
+                f'Multiple versioned sequence ID files found for {genus}: '
+                f'{versioned_files}'
+            )
+        else:
+            logger.warning(
+                'Sequence ID file for %s was not found in %s',
+                genus,
+                run_folder,
+            )
+            return seq_dictionary
 
     # Read the SEQIDs from the file
-    with open(seqids_file, "r", encoding='utf-8') as f:
+    with open(seqids_file, 'r', encoding='utf-8') as f:
         seqids = [line.strip() for line in f]
 
-    # Initialise the genus key as required.
+    # Initialise the genus key in the dictionaries as required
     if genus not in seq_dictionary:
         seq_dictionary[genus] = []
 
-    existing_seqids = set(seq_dictionary[genus])
-
+    # Iterate through the SEQIDs
     for seqid in seqids:
-        if "ge,omic" in seqid:
-            seqid = seqid.replace("ge,omic", "genomic")
-
-        if seqid not in existing_seqids:
-            seq_dictionary[genus].append(seqid)
-            existing_seqids.add(seqid)
+        # The benchmark datasets have an issue (right now) where the SEQIDs
+        # are not consistent. This is a temporary fix to ensure that the
+        # SEQIDs are consistent
+        if 'ge,omic' in seqid:
+            seqid = seqid.replace('ge,omic', 'genomic')
+        # Append the SEQID to the list
+        seq_dictionary[genus].append(seqid)
 
     return seq_dictionary
 
 
 def populate_report(
     *,  # Ensure that the following arguments are keyword arguments
-    request: Type[Union[VerifierRequest, ValidatorRequest]]
-) -> Tuple[Union[VerifierRequest, ValidatorRequest], str]:
+    request: Union[PrimerVerifierRequest, ValidatorRequest],
+    container_name: Optional[str] = None,
+) -> Tuple[Union[PrimerVerifierRequest, ValidatorRequest], str]:
     """
     Download the JSON-formatted report from blob storage, parse it, and store
-    the contents in the VerifierRequest model.
+    the contents in the PrimerVerifierRequest model.
 
     Args:
-        request (VerifierRequest): VerifierRequest object.
+        request (PrimerVerifierRequest): PrimerVerifierRequest object.
 
     Returns:
-        Tuple[VerifierRequest, str]: Updated request and path to the
+        Tuple[PrimerVerifierRequest, str]: Updated request and path to the
             report folder.
     """
     try:
-        container_name = request.container_namer()
+        container_name = container_name or request.container_namer()
         run_folder = os.path.join(
-            'olc_webportalv2',
-            'media',
-            '{container_name}'.format(container_name=container_name)
+            'olc_webportalv2', 'media', f'{container_name}'
         )
         report_folder = os.path.join(run_folder, 'reports')
 
         if not os.path.isdir(report_folder) and not request.report:
             _download_reports(
-                container_name=container_name,
-                run_folder=run_folder
+                container_name=container_name, run_folder=run_folder
             )
 
         if not request.report:
             request = _load_and_store_report(
-                report_folder=report_folder,
-                request=request
+                report_folder=report_folder, request=request
             )
 
         return request, report_folder
 
-    except Exception as exc:
-        print(
-            'Error in populate_report for %s: %s',
+    except Exception:
+        logger.exception(
+            'Error while populating report for %s',
             request.container_namer(),
-            str(exc),
         )
         raise
 
@@ -516,7 +393,7 @@ def populate_report(
 def _download_reports(
     *,  # Ensure that the following arguments are keyword arguments
     container_name: str,
-    run_folder: str
+    run_folder: str,
 ):
     """
     Download the reports from Azure Blob Storage.
@@ -526,72 +403,103 @@ def _download_reports(
         run_folder (str): The path to the run folder.
     """
     # Create a blob service client to manipulate blobs
-    blob_service = BlockBlobService(
-        account_key=settings.AZURE_ACCOUNT_KEY,
-        account_name=settings.AZURE_ACCOUNT_NAME
-    )
+    blob_service = get_storage_client()
 
-    # Download the container
-    AzureBatch.download_container(
+    _download_storage_objects(
         blob_service=blob_service,
         container_name=container_name,
-        output_dir=run_folder
+        blobs=blob_service.list_objects(container_name),
+        run_folder=run_folder,
     )
+
+
+def _download_storage_objects(
+    *,
+    blob_service,
+    container_name: str,
+    blobs,
+    run_folder: str,
+):
+    """Download storage objects while recreating virtual directories."""
+    blobs = list(blobs)
+    directory_names = set()
+    for blob in blobs:
+        parent, separator, _ = blob.name.rstrip('/').rpartition('/')
+        while separator:
+            directory_names.add(parent)
+            parent, separator, _ = parent.rpartition('/')
+
+    for blob in blobs:
+        blob_name = blob.name.rstrip('/')
+        is_directory = blob.name.endswith('/') or (
+            getattr(blob, 'size', None) == 0
+            and blob_name in directory_names
+        )
+        if is_directory:
+            directory_path = os.path.join(run_folder, blob_name)
+            if (
+                os.path.isfile(directory_path)
+                and os.path.getsize(directory_path) == 0
+            ):
+                os.remove(directory_path)
+            os.makedirs(directory_path, exist_ok=True)
+            continue
+
+        blob_service.download_file(
+            container_name,
+            blob.name,
+            os.path.join(run_folder, blob.name),
+        )
 
 
 def _load_and_store_report(
     *,  # Ensure that the following arguments are keyword arguments
     report_folder: str,
-    request: VerifierRequest
-) -> VerifierRequest:
+    request: PrimerVerifierRequest,
+) -> PrimerVerifierRequest:
     """
-    Load the JSON report and store it in the VerifierRequest model.
+    Load the JSON report and store it in the PrimerVerifierRequest model.
 
     Args:
         report_folder (str): The path to the reports folder.
-        request (VerifierRequest): The request object.
+        request (PrimerVerifierRequest): The request object.
 
     Returns:
-        VerifierRequest: The updated request object.
+        PrimerVerifierRequest: The updated request object.
     """
     # Set the path to the JSON report file
     json_report_file = os.path.join(
-        report_folder,
-        'inclusivity_exclusivity_report.json'
+        report_folder, 'inclusivity_exclusivity_report.json'
     )
 
     # Load the JSON report
     with open(json_report_file, 'r', encoding='utf-8') as report_object:
-
         # Use json.load to load the JSON report
         json_report = json.load(report_object)
 
         # Store the JSON report in the request object
         request.report = json.dumps(
-            json_report,
-            sort_keys=True,
-            indent=4,
-            separators=(',', ': ')
+            json_report, sort_keys=True, indent=4, separators=(',', ': ')
         )
         request.save()
     return request
 
 
 def retrieve_sets(
-    request: Union[VerifierRequest, ValidatorRequest],
+    request: Union[PrimerVerifierRequest, ValidatorRequest],
     primer_set_model: Union[VerifierPrimerSet, ValidatorPrimerSet],
     panel_model: Union[VerifierPanel, ValidatorPanel],
-    analysis: str
+    analysis: str,
 ):
     """
     Extract the primer and panel query sets from models using the primary key
     of a request
 
-    :param request: type django.db.models.Model: VerifierRequest or
+    :param request: type django.db.models.Model: PrimerVerifierRequest or
     ValidatorRequest filtered by primary key of current request
     :param primer_set_model: type django.db.models.Model: VerifierPrimerSet or
     ValidatorPrimerSet
-    :param panel_model: django.db.models.Model: VerifierPanel or ValidatorPanel
+    :param panel_model: VerifierPanel or ValidatorPanel model class.
     :param analysis: type str: String of the current analysis type.
 
     :return: report: JSON-formatted PrimerValidator report
@@ -609,160 +517,12 @@ def retrieve_sets(
         id_string = 'validator_request_id'
     else:
         pass
-    keyword_dict = {
-        id_string: request.pk
-    }
-    # Retrieve the PrimerSet object(s) corresponding to the request primary key
+    keyword_dict = {id_string: request.pk}
+    # Retrieve primer-set objects for the request.
     primer_set = primer_set_model.objects.filter(**keyword_dict)
     # Retrieve the Panel object(s) corresponding to the request primary key
     panel_set = panel_model.objects.filter(**keyword_dict)
     return report, primer_set, panel_set
-
-
-def populate_sequence_details(
-    *,  # Ensure that the following arguments are keyword arguments
-    request: Union[VerifierRequest, ValidatorRequest],
-    primer_set_model: Union[VerifierPrimerSet, ValidatorPrimerSet],
-    panel_model: Union[VerifierPanel, ValidatorPanel],
-    seqid_model: Union[VerifierSEQID, ValidatorSEQID],
-    analysis: str = 'verifier'
-) -> Union[VerifierRequest, ValidatorRequest]:
-    """
-    Parse the JSON-formatted report and populate the SEQID model with
-    sequence-specific information.
-
-    Args:
-        request (Union[VerifierRequest, ValidatorRequest]): Request
-            object.
-        primer_set_model (Union[VerifierPrimerSet, ValidatorPrimerSet]):
-            PrimerSet model.
-        panel_model (Union[VerifierPanel, ValidatorPanel]): Panel model.
-        seqid_model (Union[VerifierSEQID, ValidatorSEQID]): SEQID model.
-        analysis (str): Analysis type ('verifier' or 'validator').
-
-    Returns:
-        Union[VerifierRequest, ValidatorRequest]: Updated request object.
-    """
-    try:
-        report, primer_set, panel_set = retrieve_sets(
-            request=request,
-            primer_set_model=primer_set_model,
-            panel_model=panel_model,
-            analysis=analysis
-        )
-
-        # Pre-fetch all sequence objects
-        sequence_set = seqid_model.objects.filter(panel__in=panel_set)
-
-        # Create a dictionary for faster lookups
-        sequence_dict = {
-            (
-                seq.primer_id, seq.panel_id, seq.seqid
-            ): seq for seq in sequence_set
-        }
-
-        # Prepare a list to hold updated sequence objects
-        updated_sequences = []
-
-        # Iterate through the primer and panel sets
-        for primer in primer_set:
-            for panel in panel_set:
-
-                # Get the genus, panel name, and primer name
-                genus = panel.genus.lower()
-                panel_name = panel.panel
-                primer_name = primer.primer_name
-
-                # Get the sequence IDs from the report
-                seqids = report.get(primer_name, {}).get(panel_name, {})
-
-                # Iterate through the sequence IDs
-                for seqid, sequence_data in seqids.items():
-                    # Check if the sequence data is empty
-                    if not sequence_data:
-                        continue
-
-                    # Get the sequence object from the dictionary
-                    sequence = sequence_dict.get((primer.pk, panel.pk, seqid))
-
-                    # Check if the sequence object exists and the names match
-                    if (
-                        sequence
-                        and primer_name == sequence.primer.primer_name
-                        and panel_name == sequence.panel.panel
-                        and genus == sequence.panel.genus.lower()
-                    ):
-                        # Update the sequence object with the data from the
-                        # report
-                        sequence.amplicon_length = sequence_data.get(
-                            'amplicon_length', ''
-                        )
-                        sequence.contig = sequence_data.get('contig', '')
-                        sequence.direction = sequence_data.get('direction', '')
-                        sequence.forward_mismatch = sequence_data.get(
-                            'forward_mismatch', ''
-                        )
-                        sequence.forward_mismatch_details = sequence_data.get(
-                            'forward_mismatch_details', ''
-                        )
-                        sequence.forward_pos = sequence_data.get(
-                            'forward_pos', ''
-                        )
-                        sequence.forward_query = sequence_data.get(
-                            'forward_query', ''
-                        )
-                        sequence.forward_ref = sequence_data.get(
-                            'forward_ref', ''
-                        )
-                        sequence.primer_set = sequence_data.get(
-                            'primer_set', ''
-                        )
-                        sequence.reverse_mismatch = sequence_data.get(
-                            'reverse_mismatch', ''
-                        )
-                        sequence.reverse_mismatch_details = sequence_data.get(
-                            'reverse_mismatch_details', ''
-                        )
-                        sequence.reverse_pos = sequence_data.get(
-                            'reverse_pos', ''
-                        )
-                        sequence.reverse_query = sequence_data.get(
-                            'reverse_query', ''
-                        )
-                        sequence.reverse_ref = sequence_data.get(
-                            'reverse_ref', ''
-                        )
-                        sequence.sequence = sequence_data.get('sequence', '')
-                        start_pos = sequence_data.get('start_pos')
-                        sequence.start_pos = start_pos[0] if start_pos else ''
-                        stop_pos = sequence_data.get('stop_pos')
-                        sequence.stop_pos = stop_pos[0] if stop_pos else ''
-                        sequence.total_mismatch = sequence_data.get(
-                            'total_mismatch', ''
-                        )
-
-                        # Add the sequence object to the list of updated
-                        # sequences
-                        updated_sequences.append(sequence)
-
-        # Bulk update the sequence objects
-        bulk_update(updated_sequences, update_fields=[
-            'amplicon_length', 'contig', 'direction', 'forward_mismatch',
-            'forward_mismatch_details', 'forward_pos', 'forward_query',
-            'forward_ref', 'primer_set', 'reverse_mismatch',
-            'reverse_mismatch_details', 'reverse_pos', 'reverse_query',
-            'reverse_ref', 'sequence', 'start_pos', 'stop_pos',
-            'total_mismatch'
-        ])
-
-        return request
-
-    except Exception as exc:
-        print(
-            'Error in populate_sequence_details: %s',
-            str(exc),
-        )
-        raise
 
 
 def initialize_data_structures() -> Tuple[Dict, Dict]:
@@ -780,7 +540,7 @@ def initialize_primer_data(
     *,  # Ensure that the following arguments are keyword arguments
     details: Dict,
     primer_name: str,
-    totals: Dict
+    totals: Dict,
 ) -> Tuple[Dict, Dict]:
     """
     Initializes data structures for a specific primer.
@@ -797,151 +557,9 @@ def initialize_primer_data(
     return details, totals
 
 
-def process_sequence_data(
-    *,  # Ensure that the following arguments are keyword arguments
-    details: Dict,
-    genus: str,
-    panel_name: str,
-    primer_name: str,
-    sequence: VerifierSEQID,
-    totals: Dict
-) -> Dict:
-    """
-    Processes sequence data and updates details and totals.
-
-    :param details: Dictionary of details
-    :param genus: Name of the genus
-    :param panel_name: Name of the panel
-    :param primer_name: Name of the primer
-    :param sequence: VerifierSEQID object
-    :param totals: Dictionary of totals
-
-    :return: Dictionary of totals
-    """
-    if not sequence.amplicon_length:
-        return totals
-
-    totals = calculate_totals(
-        sequence=sequence,
-        primer_name=primer_name,
-        totals=totals,
-        panel_name=panel_name,
-        genus=genus
-    )
-
-    update_mismatch_details(
-        sequence=sequence,
-        details=details,
-        primer_name=primer_name,
-        panel_name=panel_name,
-        genus=genus,
-        mismatch_type='forward'
-    )
-    update_mismatch_details(
-        sequence=sequence,
-        details=details,
-        primer_name=primer_name,
-        panel_name=panel_name,
-        genus=genus,
-        mismatch_type='reverse'
-    )
-    return totals
-
-
-def update_mismatch_details(
-    *,  # Ensure that the following arguments are keyword arguments
-    details: Dict,
-    genus: str,
-    mismatch_type: str,
-    panel_name: str,
-    primer_name: str,
-    sequence: VerifierSEQID
-) -> Dict:
-    """
-    Updates mismatch details in the details dictionary.
-
-    :param details: Dictionary of details
-    :param genus: Name of the genus
-    :param mismatch_type: Type of mismatch
-    :param panel_name: Name of the panel
-    :param primer_name: Name of the primer
-    :param sequence: VerifierSEQID object
-    """
-    mismatch_details_attr = '{mismatch_type}_mismatch_details'.format(
-        mismatch_type=mismatch_type
-    )
-    mismatch_attr = '{mismatch_type}_mismatch'.format(
-        mismatch_type=mismatch_type
-    )
-
-    mismatch_details = getattr(sequence, mismatch_details_attr, None)
-    mismatch = getattr(sequence, mismatch_attr, None)
-
-    if not mismatch_details:
-        return
-
-    for location in [genus, 'combined']:
-        if location not in details[primer_name][panel_name]:
-            details[primer_name][panel_name][location] = {}
-
-        if (
-            '{mismatch_type}_details'.format(mismatch_type=mismatch_type)
-            not in details[primer_name][panel_name][location]
-        ):
-            details[primer_name][panel_name][location][
-                '{mismatch_type}_details'.format(
-                    mismatch_type=mismatch_type
-                )] = {}
-
-        if (
-            '{mismatch_type}_mismatches'.format(mismatch_type=mismatch_type)
-                not in details[primer_name][panel_name][location]
-        ):
-            details[primer_name][panel_name][location][
-                '{mismatch_type}_mismatches'.format(
-                    mismatch_type=mismatch_type
-                )
-            ] = {}
-
-        # Increment the mismatch details count
-        if (
-            mismatch_details not in
-            details[primer_name][panel_name][location][
-                '{mismatch_type}_details'.format(mismatch_type=mismatch_type)]
-        ):
-            details[primer_name][panel_name][location][
-                '{mismatch_type}_details'.format(mismatch_type=mismatch_type)
-            ][mismatch_details] = 0
-        details[primer_name][panel_name][location][
-            '{mismatch_type}_details'.format(mismatch_type=mismatch_type)
-        ][mismatch_details] += 1
-
-        # Increment the mismatch count
-        if mismatch:
-            if (
-                mismatch not in
-                details[primer_name][panel_name][location][
-                    '{mismatch_type}_mismatches'.format(
-                        mismatch_type=mismatch_type
-                    )]
-            ):
-                details[primer_name][panel_name][location][
-                    '{mismatch_type}_mismatches'.format(
-                        mismatch_type=mismatch_type
-                    )
-                ][mismatch] = 0
-            details[primer_name][panel_name][location][
-                '{mismatch_type}_mismatches'.format(
-                    mismatch_type=mismatch_type
-                )
-            ][mismatch] += 1
-    print('update_mismatch_details: {}'.format(details))
-    return details
-
-
 def sort_mismatch_details(
     *,  # Ensure that the following arguments are keyword arguments
-    details: Dict
+    details: Dict,
 ) -> None:
     """
     Sorts mismatch details by count in descending order.
@@ -953,23 +571,21 @@ def sort_mismatch_details(
             for location in [
                 location_data.get(genus, {})
                 for genus in location_data
-                if (genus != 'percent' and genus != 'positive'
-                    and genus != 'total')
+                if (
+                    genus != 'percent'
+                    and genus != 'positive'
+                    and genus != 'total'
+                )
             ] + [location_data.get('combined', {})]:
                 for mismatch_type in ['forward', 'reverse']:
-                    mismatches_key = '{mismatch_type}_mismatches'.format(
-                        mismatch_type=mismatch_type
-                    )
-                    details_key = '{mismatch_type}_details'.format(
-                        mismatch_type=mismatch_type
-                    )
+                    mismatches_key = f'{mismatch_type}_mismatches'
+                    details_key = f'{mismatch_type}_details'
                     if isinstance(location, dict):
                         if mismatches_key in location:
                             try:
                                 location[mismatches_key] = sorted(
                                     location[mismatches_key].items(),
-                                    key=lambda x: _mismatch_sort_key(x[1]),
-                                    reverse=True
+                                    key=lambda item: (-item[1], item[0]),
                                 )
                             except AttributeError:
                                 pass
@@ -977,939 +593,730 @@ def sort_mismatch_details(
                             try:
                                 location[details_key] = sorted(
                                     location[details_key].items(),
-                                    key=lambda x: _mismatch_sort_key(x[1]),
-                                    reverse=True
+                                    key=lambda item: (-item[1], item[0]),
                                 )
                             except AttributeError:
                                 pass
 
 
-def _mismatch_sort_key(value):
-    """Return a Python 3.5-safe ordering key for mixed mismatch counts."""
-    try:
-        numeric_value = float(value)
-    except (TypeError, ValueError):
-        numeric_value = -1
-    return (
-        value is not None,
-        numeric_value,
-        str(value or ''),
-    )
-
-
-def calculate_panel_percentage(
-    *,  # Ensure that the following arguments are keyword arguments
-    details: Dict,
-    genus: str,
-    panel_name: str,
-    primer_name: str,
-    request: VerifierRequest,
-    sequence_set: QuerySet  # Pass the sequence_set
-) -> Dict:
-    """
-    Calculates and updates panel percentage in details.
-
-    :param details: Dictionary of details
-    :param genus: Name of the genus
-    :param panel_name: Name of the panel
-    :param primer_name: Name of the primer
-    :param request: VerifierRequest object
-    :param sequence_set: QuerySet of sequences for the panel
-    """
-    # Calculate genus-specific total
-    panel_total = sequence_set.filter(panel__genus=genus).count()
-
-    # Calculate genus-specific positive count
-    panel_positive = 0
-    for sequence in sequence_set.filter(panel__genus=genus):
-        report = json.loads(request.report)
-        if (
-            primer_name in report
-            and panel_name in report[primer_name]
-            and sequence.seqid in report[primer_name][panel_name]
-            # Check for empty dict
-            and report[primer_name][panel_name][sequence.seqid]
-        ):
-            panel_positive += 1
-
-    try:
-        percent = float(
-            '{:.2f}'.format(panel_positive / panel_total * 100))
-    except ZeroDivisionError:
-        percent = 0.00
-
-    details[primer_name][panel_name][genus]['percent'] = percent
-    details[primer_name][panel_name][genus]['positive'] = panel_positive
-    details[primer_name][panel_name][genus]['total'] = panel_total
-
-    return details
-
-
 def create_blob_from_summary(
     *,  # Ensure that the following arguments are keyword arguments
-    request: VerifierRequest
+    request: PrimerVerifierRequest,
+    container_name: Optional[str] = None,
 ) -> None:
     """
     Creates a blob from the summary report in Azure Blob Storage.
 
-    :param request: VerifierRequest object
+    :param request: PrimerVerifierRequest object
     """
-    blob_client = BlockBlobService(
-        account_name=settings.AZURE_ACCOUNT_NAME,
-        account_key=settings.AZURE_ACCOUNT_KEY
-    )
-    blob_client.create_blob_from_bytes(
-        container_name=request.container_namer(),
-        blob_name=os.path.join(
-            'reports',
-            '{0}_summary_report.json'.format(request.container_namer())
+    blob_client = get_storage_client()
+    container_name = container_name or request.container_namer()
+    blob_client.upload_bytes(
+        container_name,
+        os.path.join(
+            'reports', f'{container_name}_summary_report.json'
         ),
-        blob=request.summary.encode('utf-8')
+        request.summary.encode('utf-8'),
     )
 
 
-GENE_CATEGORIES = (
-    'FRAME_SHIFT', 'INTERNAL_STOP', 'PARTIAL_CONTIG_END', 'EXTENDED'
-)
-GENE_MIN_PERCENT_IDENTITY = 90.0
+def create_details(
+    *,  # Ensure that the following arguments are keyword arguments
+    panel_model: Type[Union[VerifierPanel, ValidatorPanel]],
+    primer_set_model: Type[Union[VerifierPrimerSet, ValidatorPrimerSet]],
+    request: Union[PrimerVerifierRequest, ValidatorRequest],
+    analysis: str = 'verifier',
+    container_name: Optional[str] = None,
+) -> Union[PrimerVerifierRequest, ValidatorRequest]:
+    """
+    Parses the report to extract panel- and genus-specific details.
 
-
-def _gene_value(record, *names):
-    """Read a GeneSeekr/BLAST field while accepting common aliases."""
-    raw = record.get('raw', record) if isinstance(record, dict) else {}
-    for name in names:
-        value = record.get(name) if isinstance(record, dict) else None
-        if value in (None, '') and isinstance(raw, dict):
-            value = raw.get(name)
-        if value not in (None, ''):
-            return value
-    return None
-
-
-def _gene_number(value):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _gene_reference_has_terminal_stop(record):
-    """Return whether a complete reference ends with TAA, TAG, or TGA."""
-    sequence = _gene_sequence(
-        record,
-        "subject_sequence",
-        "sseq",
-        "subject_alignment",
-    )
-    subject_interval = _gene_subject_interval(record)
-    subject_length = _gene_number(
-        _gene_value(
-            record,
-            "subject_length",
-            "slen",
-            "target_length",
-        )
-    )
-
-    if not sequence or subject_interval is None or subject_length is None:
-        return False
-
-    if not (subject_interval[0] <= 1 and subject_interval[1] >= subject_length):
-        return False
-
-    subject_start = _gene_number(
-        _gene_value(
-            record,
-            "subject_start",
-            "sstart",
-            "target_start",
-        )
-    )
-    subject_end = _gene_number(
-        _gene_value(
-            record,
-            "subject_end",
-            "send",
-            "target_end",
-        )
-    )
-
-    if (
-        subject_start is not None
-        and subject_end is not None
-        and subject_end < subject_start
-    ):
-        sequence = _gene_reverse_complement(sequence)
-
-    sequence = sequence.replace("-", "").upper()
-
-    return len(sequence) >= 3 and sequence[-3:] in (
-        "TAA",
-        "TAG",
-        "TGA",
-    )
-
-
-def _gene_terminal_aligned_codons(record):
-    """Return corresponding terminal reference and query codons.
-
-    The query and subject alignment strings are placed in reference
-    orientation. The final three non-gap subject positions are used so that
-    the query codon is taken from the corresponding alignment columns.
+    Args:
+        panel_model: Panel model for the current analysis.
+        primer_set_model: PrimerSet model for the current analysis.
+        request: Request object.
+        analysis: Type of analysis. Default is verifier.
 
     Returns:
-        tuple: Reference codon and query codon. Either value may be None.
+        The updated PrimerVerifierRequest object.
     """
-    query_sequence = _gene_sequence(
-        record,
-        "query_sequence",
-        "qseq",
-        "query_alignment",
-    )
-    subject_sequence = _gene_sequence(
-        record,
-        "subject_sequence",
-        "sseq",
-        "subject_alignment",
+    _, primer_set, panel_set = retrieve_sets(
+        request=request,
+        primer_set_model=primer_set_model,
+        panel_model=panel_model,
+        analysis=analysis,
     )
 
-    if not query_sequence or not subject_sequence:
-        return None, None
+    details, totals = initialize_data_structures()
 
-    query_sequence = "".join(query_sequence.split()).upper()
-    subject_sequence = "".join(subject_sequence.split()).upper()
-
-    if len(query_sequence) != len(subject_sequence):
-        return None, None
-
-    subject_start = _gene_number(
-        _gene_value(
-            record,
-            "subject_start",
-            "sstart",
-            "target_start",
-        )
-    )
-    subject_end = _gene_number(
-        _gene_value(
-            record,
-            "subject_end",
-            "send",
-            "target_end",
-        )
-    )
-
-    if (
-        subject_start is not None
-        and subject_end is not None
-        and subject_end < subject_start
-    ):
-        query_sequence = _gene_reverse_complement(query_sequence)
-        subject_sequence = _gene_reverse_complement(subject_sequence)
-
-    terminal_indexes = []
-
-    for index in range(
-        len(subject_sequence) - 1,
-        -1,
-        -1,
-    ):
-        if subject_sequence[index] != "-":
-            terminal_indexes.append(index)
-
-        if len(terminal_indexes) == 3:
-            break
-
-    if len(terminal_indexes) != 3:
-        return None, None
-
-    terminal_indexes.reverse()
-
-    reference_codon = "".join(subject_sequence[index] for index in terminal_indexes)
-    query_codon = "".join(query_sequence[index] for index in terminal_indexes)
-
-    valid_bases = set("ACGT")
-
-    if not set(reference_codon).issubset(valid_bases):
-        reference_codon = None
-
-    if not set(query_codon).issubset(valid_bases):
-        query_codon = None
-
-    return reference_codon, query_codon
-
-
-def _gene_query_key(value):
-    """Return a stable query name for grouping reports by strain."""
-    value = os.path.basename(str(value or '').strip())
-    for suffix in ('.fasta', '.fa', '.fna', '.fas'):
-        if value.lower().endswith(suffix):
-            value = value[:-len(suffix)]
-    return value
-
-
-def _gene_report_key(value):
-    """Return the strain identifier encoded in a GeneSeekr report name."""
-    value = os.path.basename(str(value or '').strip())
-    for suffix in (
-        '_blastn_geneseekr.tsv',
-        '_blastn_geneseekr.csv',
-        '_tblastx_geneseekr.tsv',
-        '_tblastx_geneseekr.csv',
-        '_geneseekr.tsv',
-        '_geneseekr.csv',
-    ):
-        if value.lower().endswith(suffix):
-            return value[:-len(suffix)]
-    return _gene_query_key(value)
-
-
-def _gene_percent_match(record):
-    return _gene_number(_gene_value(
-        record, 'percent_match', 'percent_identity', 'identity',
-        'percent_id', 'percentidentity'
-    ))
-
-
-def _gene_identity_passes_cutoff(record, cutoff=GENE_MIN_PERCENT_IDENTITY):
-    identity = _gene_percent_match(record)
-    return identity is None or identity >= cutoff
-
-
-def _gene_interval(record, start_names, end_names):
-    start = _gene_number(_gene_value(record, *start_names))
-    end = _gene_number(_gene_value(record, *end_names))
-    if start is None or end is None:
-        return None
-    return min(start, end), max(start, end)
-
-
-def _gene_subject_interval(record):
-    return _gene_interval(
-        record, ('subject_start', 'sstart', 'target_start'),
-        ('subject_end', 'send', 'target_end')
-    )
-
-
-def _gene_query_interval(record):
-    return _gene_interval(
-        record, ('query_start', 'qstart', 'contig_start'),
-        ('query_end', 'qend', 'contig_end')
-    )
-
-
-def _gene_bitscore(record):
-    return _gene_number(_gene_value(
-        record, 'bit_score', 'bitscore', 'score'
-    )) or 0
-
-
-def _gene_hit_quality(record):
-    subject_interval = _gene_subject_interval(record)
-    subject_length = _gene_number(_gene_value(
-        record, 'subject_length', 'slen', 'target_length'
-    ))
-    coverage = 0
-    if subject_interval is not None and subject_length:
-        coverage = (subject_interval[1] - subject_interval[0] + 1) / subject_length
-    return coverage, _gene_percent_match(record) or 0, _gene_bitscore(record)
-
-
-def _gene_sequence(record, *names):
-    value = _gene_value(record, *names)
-    return ''.join(str(value or '').upper().split())
-
-
-def _gene_reverse_complement(sequence):
-    complement = str.maketrans(
-        'ACGTRYKMSWBDHVN-', 'TGCAYRMKSWVHDBN-'
-    )
-    return sequence.translate(complement)[::-1]
-
-
-def _gene_translate(sequence, offset=0):
-    table = {
-        'TTT': 'F', 'TTC': 'F', 'TTA': 'L', 'TTG': 'L',
-        'TCT': 'S', 'TCC': 'S', 'TCA': 'S', 'TCG': 'S',
-        'TAT': 'Y', 'TAC': 'Y', 'TAA': '*', 'TAG': '*',
-        'TGT': 'C', 'TGC': 'C', 'TGA': '*', 'TGG': 'W',
-        'CTT': 'L', 'CTC': 'L', 'CTA': 'L', 'CTG': 'L',
-        'CCT': 'P', 'CCC': 'P', 'CCA': 'P', 'CCG': 'P',
-        'CAT': 'H', 'CAC': 'H', 'CAA': 'Q', 'CAG': 'Q',
-        'CGT': 'R', 'CGC': 'R', 'CGA': 'R', 'CGG': 'R',
-        'ATT': 'I', 'ATC': 'I', 'ATA': 'I', 'ATG': 'M',
-        'ACT': 'T', 'ACC': 'T', 'ACA': 'T', 'ACG': 'T',
-        'AAT': 'N', 'AAC': 'N', 'AAA': 'K', 'AAG': 'K',
-        'AGT': 'S', 'AGC': 'S', 'AGA': 'R', 'AGG': 'R',
-        'GTT': 'V', 'GTC': 'V', 'GTA': 'V', 'GTG': 'V',
-        'GCT': 'A', 'GCC': 'A', 'GCA': 'A', 'GCG': 'A',
-        'GAT': 'D', 'GAC': 'D', 'GAA': 'E', 'GAG': 'E',
-        'GGT': 'G', 'GGC': 'G', 'GGA': 'G', 'GGG': 'G',
-    }
-    sequence = ('N' * offset) + sequence.replace('-', '')
-    return ''.join(
-        table.get(sequence[index:index + 3], 'X')
-        for index in range(0, len(sequence) - 2, 3)
-    )
-
-
-def _gene_translation(record):
-    """Translate a nucleotide BLAST query in the reference orientation."""
-    sequence = _gene_sequence(
-        record, 'query_sequence', 'qseq', 'query_alignment'
-    )
-    subject_interval = _gene_subject_interval(record)
-    if not sequence or subject_interval is None:
-        return '', None
-    subject_start = _gene_number(_gene_value(
-        record, 'subject_start', 'sstart', 'target_start'
-    ))
-    subject_end = _gene_number(_gene_value(
-        record, 'subject_end', 'send', 'target_end'
-    ))
-    if subject_start is not None and subject_end is not None and subject_end < subject_start:
-        sequence = _gene_reverse_complement(sequence)
-    offset = int(subject_interval[0] - 1) % 3
-    return _gene_translate(sequence, offset), subject_interval[1]
-
-
-def _gene_internal_stop_coordinates(record, protein):
-    """Return nucleotide ranges for premature translated stop codons."""
-    sequence = _gene_sequence(
-        record, 'query_sequence', 'qseq', 'query_alignment'
-    ).replace('-', '')
-    if not sequence or not protein:
-        return []
-    subject_start = _gene_number(_gene_value(
-        record, 'subject_start', 'sstart', 'target_start'
-    ))
-    subject_end = _gene_number(_gene_value(
-        record, 'subject_end', 'send', 'target_end'
-    ))
-    offset = 0
-    subject_interval = _gene_subject_interval(record)
-    if subject_interval is not None:
-        offset = int(subject_interval[0] - 1) % 3
-    query_start = _gene_number(_gene_value(
-        record, 'query_start', 'qstart', 'contig_start'
-    ))
-    query_end = _gene_number(_gene_value(
-        record, 'query_end', 'qend', 'contig_end'
-    ))
-    if query_start is None or query_end is None:
-        return []
-    reverse = query_end < query_start
-    coordinates = []
-    def coordinate_text(value):
-        return str(int(value)) if int(value) == value else str(value)
-
-    for amino_acid_index, amino_acid in enumerate(protein[:-1]):
-        if amino_acid != '*':
-            continue
-        sequence_index = offset + (amino_acid_index * 3)
-        if reverse:
-            codon_end = max(query_start, query_end) - sequence_index
-            coordinates.append('{0}-{1}'.format(
-                coordinate_text(codon_end - 2), coordinate_text(codon_end)
-            ))
-        else:
-            codon_start = min(query_start, query_end) + sequence_index
-            coordinates.append('{0}-{1}'.format(
-                coordinate_text(codon_start), coordinate_text(codon_start + 2)
-            ))
-    return coordinates
-
-
-def _gene_internal_stop_evidence(record, protein):
-    """Return query/reference coordinates and codons for internal stops."""
-    sequence = _gene_sequence(
-        record, 'query_sequence', 'qseq', 'query_alignment'
-    ).replace('-', '')
-    subject_sequence = _gene_sequence(
-        record, 'subject_sequence', 'sseq', 'subject_alignment'
-    ).replace('-', '')
-    if not sequence or not protein:
-        return []
-
-    query_start = _gene_number(_gene_value(
-        record, 'query_start', 'qstart', 'contig_start'
-    ))
-    query_end = _gene_number(_gene_value(
-        record, 'query_end', 'qend', 'contig_end'
-    ))
-    subject_start = _gene_number(_gene_value(
-        record, 'subject_start', 'sstart', 'target_start'
-    ))
-    subject_end = _gene_number(_gene_value(
-        record, 'subject_end', 'send', 'target_end'
-    ))
-    if None in (query_start, query_end, subject_start, subject_end):
-        return []
-
-    reverse = query_end < query_start
-    if reverse:
-        sequence = _gene_reverse_complement(sequence)
-    if subject_end < subject_start and subject_sequence:
-        subject_sequence = _gene_reverse_complement(subject_sequence)
-
-    subject_interval = _gene_subject_interval(record)
-    offset = int(subject_interval[0] - 1) % 3 if subject_interval else 0
-
-    def coordinate_text(value):
-        return str(int(value)) if int(value) == value else str(value)
-
-    evidence = []
-    for amino_acid_index, amino_acid in enumerate(protein[:-1]):
-        if amino_acid != '*':
-            continue
-        sequence_index = offset + (amino_acid_index * 3)
-        query_codon = sequence[sequence_index:sequence_index + 3]
-        subject_codon = subject_sequence[
-            sequence_index:sequence_index + 3
-        ] if subject_sequence else ''
-        if reverse:
-            query_codon_end = max(query_start, query_end) - sequence_index
-            query_location = '{0}-{1}'.format(
-                coordinate_text(query_codon_end - 2),
-                coordinate_text(query_codon_end),
+    # Load the report data from request.report
+    report = json.loads(request.report)
+    probe_configuration = {}
+    if isinstance(request, ValidatorRequest):
+        for configured_target in ValidatorTarget.objects.filter(
+            sample__validator_request=request
+        ):
+            probe_configuration[configured_target.name.strip().lower()] = (
+                configured_target
             )
-        else:
-            query_codon_start = min(query_start, query_end) + sequence_index
-            query_location = '{0}-{1}'.format(
-                coordinate_text(query_codon_start),
-                coordinate_text(query_codon_start + 2),
-            )
-        subject_codon_start = (
-            min(subject_start, subject_end) + sequence_index
+
+    # Create a dictionary to store seq_dict for each genus
+    seq_dict_by_genus = {}
+
+    # Populate seq_dict for each genus
+    run_folder = os.path.join(
+        'olc_webportalv2', 'media', container_name or request.container_namer()
+    )
+
+    seq_dict = {}
+    for panel in panel_set:
+        genus = panel.genus.lower()
+
+        seq_dict_by_genus = retrieve_panel_seqids(
+            genus=genus,
+            run_folder=run_folder,
+            seq_dictionary=seq_dict,
         )
-        subject_location = '{0}-{1}'.format(
-            coordinate_text(subject_codon_start),
-            coordinate_text(subject_codon_start + 2),
+    # There's apparently some issue with the Listeria/VTEC benchmark dataset,
+    # as there is a duplicate seqid in the Listeria dataset. This will be
+    # fixed in the future, but for now, we will just report any duplicates
+    find_shared_seqids(seq_dictionary=seq_dict_by_genus)
+
+    for primer in primer_set:
+        primer_name = primer.primer_name
+        details, totals = initialize_primer_data(
+            details=details, primer_name=primer_name, totals=totals
         )
-        item = {
-            'query_location': query_location,
-            'subject_location': subject_location,
-        }
-        if query_codon and subject_codon:
-            item['codon_change'] = '{0} -> {1}'.format(
-                subject_codon, query_codon
-            )
-        evidence.append(item)
-    return evidence
 
+        for panel in panel_set:
+            panel_name = panel.panel
+            genus = panel.genus.lower()
 
-def _gene_alignment_gap(first, second):
-    """Return the gap between two query intervals, including overlaps."""
-    first_interval = _gene_interval(
-        first, ('query_start', 'qstart', 'contig_start'),
-        ('query_end', 'qend', 'contig_end')
-    )
-    second_interval = _gene_interval(
-        second, ('query_start', 'qstart', 'contig_start'),
-        ('query_end', 'qend', 'contig_end')
-    )
-    if first_interval is None or second_interval is None:
-        return None
-    if first_interval[1] < second_interval[0]:
-        return second_interval[0] - first_interval[1]
-    if second_interval[1] < first_interval[0]:
-        return first_interval[0] - second_interval[1]
-    return 0
+            if panel_name not in details[primer_name]:
+                details[primer_name][panel_name] = {}
+                totals[primer_name][panel_name] = {}
 
+            if genus not in details[primer_name][panel_name]:
+                details[primer_name][panel_name][genus] = {}
+            if 'combined' not in details[primer_name][panel_name]:
+                details[primer_name][panel_name]['combined'] = {}
 
-def _gene_at_contig_end(record):
-    query_start = _gene_number(_gene_value(
-        record, 'query_start', 'qstart', 'contig_start'
-    ))
-    query_end = _gene_number(_gene_value(
-        record, 'query_end', 'qend', 'contig_end'
-    ))
-    query_length = _gene_number(_gene_value(
-        record, 'query_length', 'qlen', 'contig_length'
-    ))
-    return query_length is not None and (
-        (query_start is not None and query_start <= 3) or
-        (query_end is not None and query_length - query_end < 3)
-    )
+            # Get the sequence IDs from the report for this primer and panel
+            seqids = seq_dict_by_genus[genus]
 
+            # Calculate genus-specific total
+            panel_total = 0
+            panel_positive = 0
 
-def _gene_query_is_reverse(record):
-    query_start = _gene_number(_gene_value(
-        record, 'query_start', 'qstart', 'contig_start'
-    ))
-    query_end = _gene_number(_gene_value(
-        record, 'query_end', 'qend', 'contig_end'
-    ))
-    if query_start is None or query_end is None:
-        return None
-    return query_end < query_start
+            total_dict = {}
 
+            # Probe prevalence
+            probe_total = 0
+            probe_positive = 0
 
-def _gene_alignment_frame(record):
-    """Return the query/reference phase for a nucleotide alignment."""
-    query_start = _gene_number(_gene_value(
-        record, 'query_start', 'qstart', 'contig_start'
-    ))
-    query_end = _gene_number(_gene_value(
-        record, 'query_end', 'qend', 'contig_end'
-    ))
-    subject_start = _gene_number(_gene_value(
-        record, 'subject_start', 'sstart', 'target_start'
-    ))
-    subject_end = _gene_number(_gene_value(
-        record, 'subject_end', 'send', 'target_end'
-    ))
-    if None in (query_start, query_end, subject_start, subject_end):
-        return None
-    query_anchor = query_start if query_end >= query_start else query_end
-    subject_anchor = subject_start if subject_end >= subject_start else subject_end
-    return int((query_anchor - subject_anchor) % 3)
+            # Iterate over a copy of the seqids dictionary
+            for seqid in seqids:
+                # Extract the sequence data from the report
+                sequence_data = (
+                    report.get(primer_name, {})
+                    .get(panel_name, {})
+                    .get(seqid, {})
+                )
 
+                # Increment the panel total
+                panel_total += 1
 
-def _gene_subject_gap(first, second):
-    """Return the unaligned gap between disjoint reference intervals."""
-    first_interval = _gene_subject_interval(first)
-    second_interval = _gene_subject_interval(second)
-    if first_interval is None or second_interval is None:
-        return None
-    if first_interval[1] < second_interval[0]:
-        return second_interval[0] - first_interval[1] - 1
-    if second_interval[1] < first_interval[0]:
-        return first_interval[0] - second_interval[1] - 1
-    # Overlapping alignments are not consecutive reference fragments. They
-    # commonly occur when BLAST reports a shorter and a full-length hit.
-    return None
-
-
-def _gene_detail_hit(record):
-    subject_interval = _gene_subject_interval(record)
-    query_interval = _gene_query_interval(record)
-    subject_length = _gene_number(_gene_value(
-        record, 'subject_length', 'slen', 'target_length'
-    ))
-    return {
-        'query': _gene_query_key(_gene_value(
-            record, 'query', 'Query', 'query_id', 'qseqid'
-        )),
-        'target': str(_gene_value(
-            record, 'target', 'Target', 'subject_id', 'sseqid'
-        ) or ''),
-        'identity': _gene_percent_match(record),
-        'coverage': round(_gene_hit_quality(record)[0] * 100, 2),
-        'subject_start': subject_interval[0] if subject_interval else None,
-        'subject_end': subject_interval[1] if subject_interval else None,
-        'subject_length': subject_length,
-        'query_start': query_interval[0] if query_interval else None,
-        'query_end': query_interval[1] if query_interval else None,
-        'orientation': 'reverse' if _gene_query_is_reverse(record) else 'forward',
-        'bit_score': _gene_bitscore(record),
-    }
-
-
-def _is_salmonella_gene_target(target):
-    """Return whether a gene reference is invA or stn."""
-    normalized = str(target or '').strip().lower()
-    return (
-        normalized == 'inva' or normalized.endswith('_inva') or
-        normalized == 'stn' or normalized.endswith('_stn') or
-        'm90846' in normalized or 'l16014' in normalized
-    )
-
-
-def _gene_target_allowed(target, allowed_targets):
-    normalized = str(target or '').strip().lower()
-    if (
-        set(str(allowed).strip().lower() for allowed in allowed_targets) ==
-        set(('inva', 'stn'))
-    ):
-        return _is_salmonella_gene_target(target)
-    return any(
-        normalized == str(allowed).strip().lower() or
-        normalized.endswith('_' + str(allowed).strip().lower())
-        for allowed in allowed_targets
-    )
-
-
-def categorize_gene_hit_details(records, identity_cutoff=90,
-                                allowed_targets=None):
-    """Return gene-specific evidence for each assigned category."""
-    grouped = {}
-    for record in records or []:
-        query = _gene_query_key(_gene_value(
-            record, 'query', 'Query', 'query_id', 'qseqid'
-        ))
-        if query and (
-            identity_cutoff is None or
-            _gene_identity_passes_cutoff(record, identity_cutoff)):
-            report = _gene_report_key(_gene_value(record, 'report'))
-            grouped.setdefault(report or query, {}).setdefault(
-                query, []
-            ).append(record)
-
-    details = {}
-    for report, query_groups in grouped.items():
-        targets = {}
-        for query, hits in query_groups.items():
-            for hit in hits:
-                target = str(_gene_value(
-                    hit, 'target', 'Target', 'subject_id', 'sseqid'
-                ) or '').strip()
-                if not target:
+                # Check if the sequence data is empty
+                if not sequence_data:
                     continue
-                if (
-                    allowed_targets is not None and
-                    not _gene_target_allowed(target, allowed_targets)
-                ):
+
+                # Skip if the seqid is 'percent', 'positive', or 'total'
+                if seqid in ('percent', 'positive', 'total'):
                     continue
-                targets.setdefault(target, {}).setdefault(
-                    query, []
-                ).append(hit)
 
-        report_details = {}
-        for target, contig_hits in targets.items():
-            best_by_contig = {
-                query: max(hits, key=_gene_hit_quality)
-                for query, hits in contig_hits.items()
-            }
-            best_hit = max(
-                best_by_contig.values(), key=_gene_hit_quality
-            )
-            protein, subject_end = _gene_translation(best_hit)
-            subject_interval = _gene_subject_interval(best_hit)
-            subject_length = _gene_number(_gene_value(
-                best_hit,
-                'subject_length',
-                'slen',
-                'target_length'
-            ))
+                # Process the sequence data directly from the report
+                totals, details, hit = process_sequence_data_from_report(
+                    details=details,
+                    sequence_data=sequence_data,
+                    primer_name=primer_name,
+                    panel_name=panel_name,
+                    genus=genus,
+                    totals=totals,
+                )
 
-            terminal_reference = (
-                subject_interval is not None and
-                subject_length is not None and
-                subject_interval[0] <= 1 and
-                subject_end is not None and
-                subject_end >= subject_length
-            )
+                configured_target = probe_configuration.get(
+                    primer_name.strip().lower()
+                )
+                probe_accepted = not (
+                    configured_target and configured_target.probe_sequence
+                )
 
-            evidence = []
-
-            has_internal_stop = bool(
-                protein and (
-                    '*' in protein[:-1] or
-                    (
-                        protein.endswith('*') and
-                        not terminal_reference
+                # Probe prevalence and target-specific detection threshold.
+                probe_info = _probe_info_for_target(
+                    sequence_data=sequence_data,
+                    target_name=primer_name,
+                )
+                if isinstance(probe_info, dict):
+                    probe_total += 1
+                    method = getattr(
+                        configured_target,
+                        'probe_evaluation_method',
+                        'percent_identity',
                     )
-                )
-            )
-
-            if has_internal_stop:
-                stop_coordinates = _gene_internal_stop_coordinates(
-                    best_hit,
-                    protein
-                )
-                stop_evidence = _gene_internal_stop_evidence(
-                    best_hit,
-                    protein
-                )
-                evidence.append({
-                    'category': 'INTERNAL_STOP',
-                    'reason': (
-                        'Internal stop codon(s) encountered at nucleotide '
-                        '{0}.'.format(', '.join(stop_coordinates))
-                        if stop_coordinates else
-                        'Translated query contains a premature stop codon.'
-                    ),
-                    'hit': _gene_detail_hit(best_hit),
-                    'terminal_reference': terminal_reference,
-                    'stop_coordinates': stop_coordinates,
-                    'stop_evidence': stop_evidence
-                })
-
-            reference_terminal_codon, query_terminal_codon = (
-                _gene_terminal_aligned_codons(best_hit)
-            )
-            reference_has_terminal_stop = (
-                reference_terminal_codon in ('TAA', 'TAG', 'TGA')
-            )
-            query_has_terminal_stop = (
-                query_terminal_codon in ('TAA', 'TAG', 'TGA')
-            )
-
-            if (
-                terminal_reference and
-                reference_has_terminal_stop and
-                query_terminal_codon is not None and
-                not query_has_terminal_stop
-            ):
-                evidence.append({
-                    'category': 'EXTENDED',
-                    'reason': (
-                        'The complete reference ends in stop codon {0}, but '
-                        'the corresponding query codon is {1}.'.format(
-                            reference_terminal_codon,
-                            query_terminal_codon
+                    percent_threshold = float(
+                        getattr(
+                            configured_target,
+                            'probe_percent_identity',
+                            80.0 if configured_target else 90.0,
                         )
-                    ),
-                    'hit': _gene_detail_hit(best_hit),
-                    'terminal_reference': True,
-                    'reference_terminal_codon': (
-                        reference_terminal_codon
-                    ),
-                    'query_terminal_codon': query_terminal_codon
-                })
+                    )
+                    difference_threshold = int(
+                        getattr(configured_target, 'probe_max_differences', 2)
+                    )
+                    try:
+                        observed_identity = float(
+                            probe_info.get(
+                                'percent_id',
+                                probe_info.get('percent_identity'),
+                            )
+                        )
+                    except (TypeError, ValueError):
+                        observed_identity = None
+                    try:
+                        differences = int(
+                            float(
+                                probe_info.get(
+                                    'mismatches',
+                                    probe_info.get('mismatch', 0),
+                                )
+                            )
+                        ) + int(
+                            float(
+                                probe_info.get(
+                                    'gaps', probe_info.get('gap', 0)
+                                )
+                            )
+                        )
+                    except (TypeError, ValueError):
+                        differences = None
+                    if method == 'max_differences':
+                        probe_hit = (
+                            differences is not None
+                            and differences <= difference_threshold
+                        )
+                    else:
+                        probe_hit = (
+                            observed_identity is not None
+                            and observed_identity >= percent_threshold
+                        )
+                    if probe_hit:
+                        probe_positive += 1
+                        probe_accepted = True
 
-            for hit in best_by_contig.values():
-                hit_interval = _gene_subject_interval(hit)
-                hit_subject_length = _gene_number(_gene_value(
-                    hit,
-                    'subject_length',
-                    'slen',
-                    'target_length'
-                ))
-                if (
-                    hit_interval is not None and
-                    hit_subject_length is not None and
-                    hit_interval[1] < hit_subject_length and
-                    _gene_at_contig_end(hit)
-                ):
-                    evidence.append({
-                        'category': 'PARTIAL_CONTIG_END',
-                        'reason': (
-                            'Reference hit ends before the target terminus '
-                            'at a contig boundary.'
-                        ),
-                        'hit': _gene_detail_hit(hit)
-                    })
+                if hit and probe_accepted:
+                    panel_positive += 1
+                    total_dict.update(totals)
 
-            contig_hits_list = list(best_by_contig.values())
-            for index, first in enumerate(contig_hits_list):
-                for second in contig_hits_list[index + 1:]:
-                    gap = _gene_subject_gap(first, second)
-                    if (
-                        gap is not None and gap < 10 and
-                        _gene_query_is_reverse(first) is not None and
-                        _gene_query_is_reverse(first) ==
-                        _gene_query_is_reverse(second) and
-                        _gene_alignment_frame(first) is not None and
-                        _gene_alignment_frame(second) is not None and
-                        _gene_alignment_frame(first) !=
-                        _gene_alignment_frame(second)
+            # Calculate panel percentages *after* the loop
+            panel_percentages = calculate_panel_percentage_from_counts(
+                panel_total=panel_total, panel_positive=panel_positive
+            )
+
+            # Update the details dictionary with the calculated percentages
+            details[primer_name][panel_name][genus]['percent'] = (
+                panel_percentages['percent']
+            )
+            details[primer_name][panel_name][genus]['positive'] = (
+                panel_percentages['positive']
+            )
+            details[primer_name][panel_name][genus]['total'] = (
+                panel_percentages['total']
+            )
+
+            # Store probe prevalence stats if any probe data was found
+            if probe_total > 0:
+                try:
+                    probe_percent = float(
+                        f'{probe_positive / panel_total * 100:.2f}'
+                    )
+                except ZeroDivisionError:
+                    probe_percent = 0.00
+                genus_details = details[primer_name][panel_name][genus]
+                genus_details['probe_prevalence'] = {
+                    'percent': probe_percent,
+                    'positive': probe_positive,
+                    'negative': panel_total - probe_positive,
+                    'total': panel_total,
+                }
+
+    sort_mismatch_details(details=details)
+    if isinstance(request, ValidatorRequest):
+        details['_metadata'] = {
+            'benchmark_versions': request.benchmark_versions or {},
+        }
+
+    request.summary = json.dumps(
+        details, sort_keys=True, indent=4, separators=(',', ': ')
+    )
+    request.totals = json.dumps(
+        totals, sort_keys=True, indent=4, separators=(',', ': ')
+    )
+    request.save()
+
+    # Create a blob from the summary report
+    if container_name:
+        create_blob_from_summary(request=request, container_name=container_name)
+    else:
+        create_blob_from_summary(request=request)
+
+    return request
+
+
+def _probe_info_for_target(sequence_data, target_name):
+    """Return probe metrics for a target, including legacy report shapes."""
+    probe_data = (
+        sequence_data.get('probe')
+        if isinstance(sequence_data, dict)
+        else None
+    )
+    if not isinstance(probe_data, dict):
+        return None
+
+    target_key = str(target_name or '').strip().lower()
+    probe_info = next(
+        (
+            value
+            for key, value in probe_data.items()
+            if str(key).strip().lower() == target_key
+            and isinstance(value, dict)
+        ),
+        None,
+    )
+    if probe_info is not None:
+        return probe_info
+
+    legacy_probe = probe_data.get('probe')
+    if isinstance(legacy_probe, dict):
+        return legacy_probe
+    if any(isinstance(value, dict) for value in probe_data.values()):
+        return None
+    return probe_data
+
+
+def validator_sample_results(request):
+    """Evaluate target logic and classification for each reported sequence."""
+    if not isinstance(request, ValidatorRequest) or not request.report:
+        return []
+    try:
+        report = json.loads(request.report)
+    except (TypeError, ValueError):
+        return []
+
+    results = []
+    samples = request.samples.prefetch_related('targets')
+    panels = request.panel_details.all()
+    for sample in samples:
+        targets = list(sample.targets.all())
+        target_names = {
+            target.name.strip().lower(): target for target in targets
+        }
+        required_targets = set(target_names)
+        if sample.classification_rule == 'salmonella':
+            required_targets.intersection_update(('inva', 'stn'))
+        for panel in panels:
+            panel_name = panel.panel
+            seqids = set()
+            for target in targets:
+                primer_report = report.get(target.name, {})
+                panel_report = primer_report.get(panel_name, {})
+                seqids.update(
+                    key
+                    for key in panel_report
+                    if key not in ('percent', 'positive', 'total')
+                )
+            for seqid in sorted(seqids):
+                found_targets = set()
+                for target_name, target in target_names.items():
+                    sequence_data = (
+                        report.get(target.name, {})
+                        .get(panel_name, {})
+                        .get(seqid, {})
+                    )
+                    if not isinstance(sequence_data, dict) or not (
+                        sequence_data.get('amplicon_length')
                     ):
-                        evidence.append({
-                            'category': 'FRAME_SHIFT',
-                            'reason': (
-                                'Adjacent reference fragments have different '
-                                'inferred reading frames.'
-                            ),
-                            'gap': gap,
-                            'first_hit': _gene_detail_hit(first),
-                            'second_hit': _gene_detail_hit(second)
-                        })
+                        continue
+                    if target.probe_sequence:
+                        probe = _probe_info_for_target(
+                            sequence_data=sequence_data,
+                            target_name=target.name,
+                        )
+                        if not isinstance(probe, dict):
+                            continue
+                        try:
+                            if (
+                                target.probe_evaluation_method
+                                == 'max_differences'
+                            ):
+                                differences = int(
+                                    float(
+                                        probe.get(
+                                            'mismatches',
+                                            probe.get('mismatch', 0),
+                                        )
+                                    )
+                                ) + int(
+                                    float(
+                                        probe.get('gaps', probe.get('gap', 0))
+                                    )
+                                )
+                                if differences > target.probe_max_differences:
+                                    continue
+                            else:
+                                identity = float(
+                                    probe.get(
+                                        'percent_id',
+                                        probe.get('percent_identity'),
+                                    )
+                                )
+                                if identity < target.probe_percent_identity:
+                                    continue
+                        except (TypeError, ValueError):
+                            continue
+                    found_targets.add(target_name)
 
-            if evidence:
-                report_details[target] = evidence
+                if sample.classification_rule == 'salmonella':
+                    classification = (
+                        'Salmonella'
+                        if found_targets.intersection(('inva', 'stn'))
+                        else 'Not Salmonella'
+                    )
+                elif sample.logic == 'AND':
+                    classification = (
+                        'Detected'
+                        if found_targets == required_targets
+                        else 'Not detected'
+                    )
+                elif sample.logic == 'OR':
+                    classification = (
+                        'Detected' if found_targets else 'Not detected'
+                    )
+                else:
+                    classification = ''
 
-        if report_details:
-            details[report] = report_details
+                results.append(
+                    {
+                        'sample': sample.name,
+                        'panel': panel_name,
+                        'seqid': seqid,
+                        'found_targets': sorted(found_targets),
+                        'classification': classification,
+                    }
+                )
+    return results
 
+
+def find_shared_seqids(
+    *,  # Ensure that the following arguments are keyword arguments
+    seq_dictionary: Dict,
+) -> Dict:
+    """
+    Finds seqids that are present in more than one genus-specific list.
+
+    Args:
+        seq_dictionary: A dictionary where keys are genus names (str) and
+                        values are lists of seqids (str).
+
+    Returns:
+        A dictionary where keys are genus names (str) and values are sets of
+        seqids (str) that are shared with other genera.
+    """
+
+    shared_seqids = {}
+    seqid_to_genera = {}
+
+    # Map each seqid to the genera it belongs to
+    for genus, seqids in seq_dictionary.items():
+        for seqid in seqids:
+            if seqid not in seqid_to_genera:
+                seqid_to_genera[seqid] = []
+            seqid_to_genera[seqid].append(genus)
+
+    # Identify shared seqids and the genera that share them
+    for seqid, genera in seqid_to_genera.items():
+        if len(genera) > 1:
+            # Sort for consistent ordering
+            genera_str = ','.join(sorted(genera))
+            shared_seqids[genera_str] = seqid
+
+    logger.debug('Shared sequence IDs: %s', shared_seqids)
+    return shared_seqids
+
+
+def process_sequence_data_from_report(
+    *,  # Ensure that the following arguments are keyword arguments
+    details: Dict,
+    sequence_data: Dict,
+    primer_name: str,
+    panel_name: str,
+    genus: str,
+    totals: Dict,
+) -> Dict:
+    """
+    Processes sequence data from the report and updates details and totals.
+
+    :param details: Dictionary of details
+    :param sequence_data: Sequence data from the report
+    :param primer_name: Name of the primer
+    :param panel_name: Name of the panel
+    :param genus: Name of the genus
+    :param totals: Dictionary of totals
+
+    :return: Dictionary of totals
+    """
+    try:
+        amplicon_length = sequence_data.get('amplicon_length')
+    except AttributeError:
+        logger.exception(
+            'Sequence report data does not contain amplicon_length'
+        )
+        raise
+    if not amplicon_length:
+        return totals, details, False
+
+    totals = calculate_totals_from_report(
+        sequence_data=sequence_data,
+        primer_name=primer_name,
+        totals=totals,
+        panel_name=panel_name,
+        genus=genus,
+    )
+
+    details = update_mismatch_details_from_report(
+        sequence_data=sequence_data,
+        details=details,
+        primer_name=primer_name,
+        panel_name=panel_name,
+        genus=genus,
+    )
+    # details = update_mismatch_details_from_report(
+    #     sequence_data=sequence_data,
+    #     details=details,
+    #     primer_name=primer_name,
+    #     panel_name=panel_name,
+    #     genus=genus,
+    #     mismatch_type='reverse'
+    # )
+
+    logger.debug('Primer report totals: %s', totals)
+    return totals, details, True
+
+
+def calculate_totals_from_report(
+    *,  # Enforce keyword arguments
+    sequence_data: Dict[str, Any],
+    totals: Dict[str, Any],
+    primer_name: str,
+    panel_name: str,
+    genus: str,
+) -> Dict[str, Any]:
+    """
+    Calculates totals from sequence data in the report.
+
+    Args:
+        sequence_data: Sequence data from the report.
+        totals: Dictionary to store the calculated totals.
+        primer_name: Name of the primer.
+        panel_name: Name of the panel.
+        genus: Name of the genus.
+
+    Returns:
+        The updated totals dictionary.
+    """
+    # Get the panel totals dictionary
+    panel_totals = totals[primer_name][panel_name]
+
+    # Initialize genus and combined totals dictionaries
+    genus_totals = panel_totals.setdefault(genus, {})
+    combined_totals = panel_totals.setdefault('combined', {})
+
+    # Get the total mismatch count
+    total_mismatch = int(sequence_data.get('total_mismatch', 0))
+
+    # Initialize total mismatch dictionaries
+    genus_mismatch_totals = genus_totals.setdefault('total_mismatch', {})
+    combined_mismatch_totals = combined_totals.setdefault(
+        'total_mismatch',
+        {},
+    )
+
+    # Initialize mismatch counts dictionaries
+    genus_mismatch_counts = genus_mismatch_totals.setdefault(
+        total_mismatch, {}
+    )
+    combined_mismatch_counts = combined_mismatch_totals.setdefault(
+        total_mismatch, {}
+    )
+
+    # Increment the total counts
+    genus_mismatch_counts['totals'] = (
+        genus_mismatch_counts.get('totals', 0) + 1
+    )
+    combined_mismatch_counts['totals'] = (
+        combined_mismatch_counts.get('totals', 0) + 1
+    )
+
+    # Get forward and reverse mismatch details
+    forward_mismatch_details = sequence_data.get(
+        'forward_mismatch_details', '0'
+    )
+    reverse_mismatch_details = sequence_data.get(
+        'reverse_mismatch_details', '0'
+    )
+
+    # Combine mismatch details
+    total_details = ', '.join(
+        (
+            forward_mismatch_details or '0',
+            reverse_mismatch_details or '0',
+        )
+    )
+
+    # Increment the mismatch details counts
+    genus_mismatch_counts[total_details] = (
+        genus_mismatch_counts.get(total_details, 0) + 1
+    )
+    combined_mismatch_counts[total_details] = (
+        combined_mismatch_counts.get(total_details, 0) + 1
+    )
+
+    return totals
+
+
+def update_mismatch_details_from_report(
+    *,  # Enforce keyword arguments
+    details: Dict[str, Any],
+    genus: str,
+    panel_name: str,
+    primer_name: str,
+    sequence_data: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Updates mismatch details in the details dictionary.
+
+    Updates mismatch details directly from the report data.
+
+    Args:
+        details: Dictionary to store the mismatch details.
+        genus: Name of the genus.
+        panel_name: Name of the panel.
+        primer_name: Name of the primer.
+        sequence_data: Sequence data from the report.
+
+    Returns:
+        Dict[str, Any]: The updated details dictionary.
+    """
+    for mismatch_type in ['forward', 'reverse']:
+        # Get mismatch details and count from sequence data
+        mismatch_details = sequence_data.get(
+            f'{mismatch_type}_mismatch_details'
+        )
+        mismatch = sequence_data.get(f'{mismatch_type}_mismatch')
+
+        # If no mismatch details, continue
+        if not mismatch_details:
+            continue
+
+        for location in [genus, 'combined']:
+            # Get panel data, initializing if necessary
+            if location not in details[primer_name][panel_name]:
+                details[primer_name][panel_name][location] = {}
+
+            # Initialize mismatch details dictionary if necessary
+            mismatch_details_key = f'{mismatch_type}_details'
+            if (
+                mismatch_details_key
+                not in details[primer_name][panel_name][location]
+            ):
+                details[primer_name][panel_name][location][
+                    mismatch_details_key
+                ] = {}
+
+            # Initialize mismatch counts dictionary if necessary
+            mismatch_counts_key = f'{mismatch_type}_mismatches'
+            if (
+                mismatch_counts_key
+                not in details[primer_name][panel_name][location]
+            ):
+                details[primer_name][panel_name][location][
+                    mismatch_counts_key
+                ] = {}
+
+            # Increment the mismatch details count
+            if (
+                mismatch_details
+                not in details[primer_name][panel_name][location][
+                    mismatch_details_key
+                ]
+            ):
+                details[primer_name][panel_name][location][
+                    mismatch_details_key
+                ][mismatch_details] = 0
+            details[primer_name][panel_name][location][mismatch_details_key][
+                mismatch_details
+            ] += 1
+
+            # Increment the mismatch count
+            if mismatch:
+                if (
+                    mismatch
+                    not in details[primer_name][panel_name][location][
+                        mismatch_counts_key
+                    ]
+                ):
+                    details[primer_name][panel_name][location][
+                        mismatch_counts_key
+                    ][mismatch] = 0
+                details[primer_name][panel_name][location][
+                    mismatch_counts_key
+                ][mismatch] += 1
     return details
 
 
-def categorize_gene_hits(records, allowed_targets=None, identity_cutoff=90):
-    """Return the assigned GeneSeekr categories for each report.
-
-    Detailed classification is performed by
-    ``categorize_gene_hit_details`` so that the category summary and
-    supporting evidence always use identical rules.
+def calculate_panel_percentage_from_counts(
+    *,  # Ensure that the following arguments are keyword arguments
+    panel_total: int,
+    panel_positive: int,
+) -> Dict:
+    """
+    Calculates and returns panel percentage.
 
     Args:
-        records (list): Normalized GeneSeekr or BLAST result records.
-        allowed_targets (iterable): Optional target-name restriction.
-        identity_cutoff (float): Minimum identity percentage.
+        panel_total (int): Total count for the panel.
+        panel_positive (int): Positive count for the panel.
 
     Returns:
-        dict: Report names mapped to sorted category lists.
+        Dict: Panel percentage details.
     """
-    details = categorize_gene_hit_details(
-        records=records,
-        identity_cutoff=identity_cutoff,
-        allowed_targets=allowed_targets,
-    )
-
-    result = {}
-
-    for report, targets in details.items():
-        categories = set()
-
-        for evidence_items in targets.values():
-            for evidence in evidence_items:
-                category = evidence.get("category")
-
-                if category:
-                    categories.add(category)
-
-        if categories:
-            result[report] = sorted(categories)
-
-    return result
-
-
-def filter_report_by_gene_categories(report_text, categories, selected):
-    """Remove categorized strains from the JSON report used for summaries."""
     try:
-        report = json.loads(report_text or '{}')
-    except (TypeError, ValueError):
-        return report_text
-    selected = set(selected or [])
-    excluded = {
-        query for query, values in (categories or {}).items()
-        if selected.intersection(values)
+        percent = float(f'{panel_positive / panel_total * 100:.2f}')
+    except ZeroDivisionError:
+        percent = 0.00
+
+    return {
+        'percent': percent,
+        'positive': panel_positive,
+        'total': panel_total,
     }
-    if not excluded:
-        return report_text
-
-    def matches(seqid, query):
-        seqid = _gene_query_key(seqid).lower()
-        query = _gene_query_key(query).lower()
-        return seqid == query or seqid in query or query in seqid
-
-    for primer_data in report.values():
-        if not isinstance(primer_data, dict):
-            continue
-        for panel_data in primer_data.values():
-            if not isinstance(panel_data, dict):
-                continue
-            for seqid in list(panel_data):
-                if any(matches(seqid, query) for query in excluded):
-                    panel_data.pop(seqid, None)
-    return json.dumps(report, sort_keys=True, indent=4, separators=(',', ': '))
 
 
-def gene_exclusion_note(selected, categories):
-    """Build the persisted explanation shown with filtered summaries."""
-    selected = sorted(
-        set(selected or []), key=lambda value: str(value or '')
-    )
-    excluded = sorted(
-        [
-            query for query, values in (categories or {}).items()
-            if set(values).intersection(selected)
-        ],
-        key=lambda value: str(value or '')
-    )
-    if not selected or not excluded:
-        return ''
-    return (
-        'Gene-analysis exclusions: {0} categor{1} selected; {2} strain{3} '
-        'removed from summary totals and model results. Categorized strains '
-        'remain in the Excel report.'.format(
-            ', '.join(selected),
-            'y' if len(selected) == 1 else 'ies',
-            len(excluded),
-            '' if len(excluded) == 1 else 's',
-        )
-    )
+def exclusivity_panel_retrieve(inclusivity):
+    """
+    Extract corresponding exclusivity panel for a given inclusivity panel
+    :param inclusivity: type query_set:
+    ValidatorRequest.objects.filter(pk=primary_key)[0].panel_details
+    The query returns a list containing the genus in the appropriate panel
+    (e.g. ['escherichia'])
+    """
 
 
 def _validator_classification_label(found_targets, required_targets, logic,
@@ -1943,611 +1350,6 @@ def _validator_logic_label(found_targets, required_targets, logic):
     return ''
 
 
-def create_details(
-    *,  # Ensure that the following arguments are keyword arguments
-    panel_model: Type[Union[VerifierPanel, ValidatorPanel]],
-    primer_set_model: Type[Union[VerifierPrimerSet, ValidatorPrimerSet]],
-    request: Type[Union[VerifierRequest, ValidatorRequest]],
-    analysis: str = 'verifier'
-) -> Type[Union[VerifierRequest, ValidatorRequest]]:
-    """
-    Parses the report to extract panel- and genus-specific details.
-
-    Args:
-        panel_model: Panel model for the current analysis.
-        primer_set_model: PrimerSet model for the current analysis.
-        request: Request object.
-        analysis: Type of analysis. Default is verifier.
-
-    Returns:
-        The updated VerifierRequest object.
-    """
-    _, primer_set, panel_set = retrieve_sets(
-        request=request,
-        primer_set_model=primer_set_model,
-        panel_model=panel_model,
-        analysis=analysis
-    )
-
-    details, totals = initialize_data_structures()
-
-    # Load the report data from request.report
-    report = json.loads(request.report)
-
-    # Populate seq_dict for each genus
-    run_folder = os.path.join(
-        'olc_webportalv2',
-        'media',
-        '{container_name}'.format(
-            container_name=request.container_namer())
-    )
-
-    seq_dict = {}
-    for panel in panel_set:
-        genus = panel.genus.lower()
-
-        retrieve_panel_seqids(
-            genus=genus,
-            run_folder=run_folder,
-            seq_dictionary=seq_dict,
-        )
-    seq_dict_by_genus = seq_dict
-    # There's apparently some issue with the Listeria/VTEC benchmark dataset,
-    # as there is a duplicate seqid in the Listeria dataset. This will be
-    # fixed in the future, but for now, we will just report any duplicates
-    find_shared_seqids(seq_dictionary=seq_dict_by_genus)
-
-    probe_configuration = {}
-    if isinstance(request, ValidatorRequest):
-        for configured_sample in request.samples.prefetch_related('targets'):
-            for configured_target in configured_sample.targets.all():
-                probe_configuration[
-                    configured_target.name.strip().lower()
-                ] = configured_target
-
-    target_probes_configured = any(
-        (getattr(target, 'probe_sequence', '') or '').strip()
-        for target in probe_configuration.values()
-    )
-    request_level_probe = (
-        bool((getattr(request, 'probe_sequence', '') or '').strip())
-        and not target_probes_configured
-    )
-
-    def probe_is_required(primer_name):
-        """Return whether this primer target requires a probe match."""
-        configured_target = probe_configuration.get(
-            str(primer_name or '').strip().lower()
-        )
-        target_probe = bool(
-            configured_target is not None and
-            (getattr(configured_target, 'probe_sequence', '') or '').strip()
-        )
-        return request_level_probe or target_probe
-
-    def probe_passes(sequence_data, primer_name):
-        """Apply the configured probe rule; missing hits do not pass."""
-        probe_data = (
-            sequence_data.get('probe')
-            if isinstance(sequence_data, dict)
-            else None
-        )
-        if not isinstance(probe_data, dict):
-            return False
-
-        probe_info = probe_data.get('probe', probe_data)
-        if not isinstance(probe_info, dict):
-            return False
-
-        configured_target = probe_configuration.get(
-            str(primer_name or '').strip().lower()
-        )
-        method = getattr(
-            configured_target,
-            'probe_evaluation_method',
-            'percent_identity'
-        )
-        percent_threshold = float(getattr(
-            configured_target,
-            'probe_percent_identity',
-            80.0
-        ))
-        difference_threshold = int(getattr(
-            configured_target,
-            'probe_max_differences',
-            2
-        ))
-
-        percent_id = probe_info.get(
-            'percent_id',
-            probe_info.get('percent_identity')
-        )
-        gaps = probe_info.get('gaps', probe_info.get('gap'))
-        mismatches = probe_info.get(
-            'mismatches',
-            probe_info.get('mismatch')
-        )
-
-        try:
-            observed_identity = float(percent_id)
-        except (TypeError, ValueError):
-            observed_identity = None
-
-        try:
-            observed_differences = (
-                int(float(mismatches)) + int(float(gaps))
-            )
-        except (TypeError, ValueError):
-            observed_differences = None
-
-        if method == 'max_differences':
-            return (
-                observed_differences is not None and
-                observed_differences <= difference_threshold
-            )
-
-        return (
-            observed_identity is not None and
-            observed_identity >= percent_threshold
-        )
-
-    for primer in primer_set:
-        primer_name = primer.primer_name
-        primer_requires_probe = probe_is_required(primer_name)
-        details, totals = initialize_primer_data(
-            details=details,
-            primer_name=primer_name,
-            totals=totals
-        )
-
-        for panel in panel_set:
-            panel_name = panel.panel
-            genus = panel.genus.lower()
-
-            if panel_name not in details[primer_name]:
-                details[primer_name][panel_name] = {}
-                totals[primer_name][panel_name] = {}
-
-            if genus not in details[primer_name][panel_name]:
-                details[primer_name][panel_name][genus] = {}
-            if 'combined' not in details[primer_name][panel_name]:
-                details[primer_name][panel_name]['combined'] = {}
-
-            # Get the sequence IDs from the report for this primer and panel
-            seqids = seq_dict_by_genus.get(genus, [])
-
-            # Calculate genus-specific total
-            panel_total = 0
-            panel_positive = 0
-
-            total_dict = {}
-
-            # Probe prevalence. When a probe is configured, every included
-            # panel sequence contributes to the denominator. Missing probe
-            # output is therefore counted as a negative result.
-            probe_positive = 0
-
-            # Iterate over a copy of the seqids dictionary
-            for seqid in seqids:
-
-                if analysis == 'validator':
-                    excluded = any(
-                        set(values).intersection(
-                            request.gene_exclusion_categories or []
-                        ) and (
-                            _gene_query_key(seqid).lower() in
-                            _gene_query_key(query).lower() or
-                            _gene_query_key(query).lower() in
-                            _gene_query_key(seqid).lower()
-                        )
-                        for query, values in
-                        (request.gene_exclusion_results or {}).items()
-                    )
-                    if excluded:
-                        continue
-
-                # Extract the sequence data from the report
-                sequence_data = report.get(
-                    primer_name, {}
-                ).get(
-                    panel_name, {}
-                ).get(
-                    seqid, {}
-                )
-
-                # Increment the panel total
-                panel_total += 1
-
-                # Check if the sequence data is empty
-                if not sequence_data:
-                    continue
-
-                # Skip if the seqid is 'percent', 'positive', or 'total'
-                if seqid in ('percent', 'positive', 'total'):
-                    continue
-
-                # Process the sequence data directly from the report
-                totals, details, hit = process_sequence_data_from_report(
-                    details=details,
-                    sequence_data=sequence_data,
-                    primer_name=primer_name,
-                    panel_name=panel_name,
-                    genus=genus,
-                    totals=totals
-                )
-
-                probe_hit = (
-                    probe_passes(sequence_data, primer_name)
-                    if primer_requires_probe
-                    else False
-                )
-
-                if hit and (not primer_requires_probe or probe_hit):
-                    # A configured probe is part of the detection rule. An
-                    # amplicon with no qualifying probe match is Not Detected,
-                    # matching the per-row result table and Excel output.
-                    panel_positive += 1
-                    total_dict.update(totals)
-
-                if primer_requires_probe and probe_hit:
-                    probe_positive += 1
-
-            # Calculate panel percentages *after* the loop
-            panel_percentages = calculate_panel_percentage_from_counts(
-                panel_total=panel_total,
-                panel_positive=panel_positive
-            )
-
-            # Update the details dictionary with the calculated percentages
-            details[primer_name][panel_name][genus]['percent'] = (
-                panel_percentages['percent'])
-            details[primer_name][panel_name][genus]['positive'] = (
-                panel_percentages['positive'])
-            details[primer_name][panel_name][genus]['total'] = (
-                panel_percentages['total'])
-
-            # Store probe prevalence whenever this target requires a probe.
-            # The denominator is the full included panel, so absent/no-match
-            # probe records are represented as negatives rather than omitted.
-            if primer_requires_probe:
-                try:
-                    probe_percent = float(
-                        "{:.2f}".format(probe_positive / panel_total * 100)
-                    )
-                except ZeroDivisionError:
-                    probe_percent = 0.00
-                details[primer_name][panel_name][genus]["probe_prevalence"] = {
-                    "percent": probe_percent,
-                    "positive": probe_positive,
-                    "negative": panel_total - probe_positive,
-                    "total": panel_total,
-                }
-
-    sort_mismatch_details(
-        details=details
-    )
-
-    request.summary = json.dumps(
-        dict(
-            details,
-            _metadata={
-                'benchmark_versions': request.benchmark_versions or {},
-            },
-        ), sort_keys=True, indent=4, separators=(',', ': '))
-    request.totals = json.dumps(
-        totals, sort_keys=True, indent=4, separators=(',', ': '))
-    request.save()
-
-    # Create a blob from the summary report
-    create_blob_from_summary(
-        request=request
-    )
-
-    return request
-
-
-def find_shared_seqids(
-    *,  # Ensure that the following arguments are keyword arguments
-    seq_dictionary: Dict
-) -> Dict:
-    """
-    Finds seqids that are present in more than one genus-specific list.
-
-    Args:
-        seq_dictionary: A dictionary where keys are genus names (str) and
-                        values are lists of seqids (str).
-
-    Returns:
-        A dictionary where keys are genus names (str) and values are sets of
-        seqids (str) that are shared with other genera.
-    """
-
-    shared_seqids = {}
-    seqid_to_genera = {}
-
-    # Map each seqid to the genera it belongs to
-    for genus, seqids in seq_dictionary.items():
-        for seqid in seqids:
-            if seqid not in seqid_to_genera:
-                seqid_to_genera[seqid] = []
-            seqid_to_genera[seqid].append(genus)
-
-    # Identify shared seqids and the genera that share them
-    for seqid, genera in seqid_to_genera.items():
-        if len(genera) > 1:
-            # Sort for consistent ordering
-            genera_str = ','.join(
-                sorted(genera, key=lambda value: str(value or ''))
-            )
-            shared_seqids[genera_str] = seqid
-
-    print('shared_seqids: {}'.format(shared_seqids))
-    return shared_seqids
-
-
-def process_sequence_data_from_report(
-    *,  # Ensure that the following arguments are keyword arguments
-    details: Dict,
-    sequence_data: Dict,
-    primer_name: str,
-    panel_name: str,
-    genus: str,
-    totals: Dict
-) -> Dict:
-    """
-    Processes sequence data from the report and updates details and totals.
-
-    :param details: Dictionary of details
-    :param sequence_data: Sequence data from the report
-    :param primer_name: Name of the primer
-    :param panel_name: Name of the panel
-    :param genus: Name of the genus
-    :param totals: Dictionary of totals
-
-    :return: Dictionary of totals
-    """
-    try:
-        amplicon_length = sequence_data.get('amplicon_length')
-    except AttributeError:
-        print("Error: amplicon_length not found in sequence_data")
-        # print(sequence_data)
-        raise
-    if not amplicon_length:
-        return totals, details, False
-
-    totals = calculate_totals_from_report(
-        sequence_data=sequence_data,
-        primer_name=primer_name,
-        totals=totals,
-        panel_name=panel_name,
-        genus=genus
-    )
-
-    details = update_mismatch_details_from_report(
-        sequence_data=sequence_data,
-        details=details,
-        primer_name=primer_name,
-        panel_name=panel_name,
-        genus=genus
-    )
-    # details = update_mismatch_details_from_report(
-    #     sequence_data=sequence_data,
-    #     details=details,
-    #     primer_name=primer_name,
-    #     panel_name=panel_name,
-    #     genus=genus,
-    #     mismatch_type='reverse'
-    # )
-
-    print('process_sequence_data_from_report totals: {}'.format(totals))
-    # print('process_sequence_data_from_report details: {}'.format(details))
-
-    return totals, details, True
-
-
-def calculate_totals_from_report(
-    *,  # Enforce keyword arguments
-    sequence_data: Dict[str, Any],
-    totals: Dict[str, Any],
-    primer_name: str,
-    panel_name: str,
-    genus: str
-) -> Dict[str, Any]:
-    """
-    Calculates totals from sequence data in the report.
-
-    Args:
-        sequence_data: Sequence data from the report.
-        totals: Dictionary to store the calculated totals.
-        primer_name: Name of the primer.
-        panel_name: Name of the panel.
-        genus: Name of the genus.
-
-    Returns:
-        The updated totals dictionary.
-    """
-    # Get the panel totals dictionary
-    panel_totals = totals[primer_name][panel_name]
-
-    # Initialize genus and combined totals dictionaries
-    genus_totals = panel_totals.setdefault(genus, {})
-    combined_totals = panel_totals.setdefault('combined', {})
-
-    # Get the total mismatch count
-    total_mismatch = int(sequence_data.get('total_mismatch', 0))
-
-    # Initialize total mismatch dictionaries
-    genus_mismatch_totals = genus_totals.setdefault(
-        'total_mismatch', {})
-    combined_mismatch_totals = combined_totals.setdefault(
-        'total_mismatch', {})
-
-    # Initialize mismatch counts dictionaries
-    genus_mismatch_counts = genus_mismatch_totals.setdefault(
-        total_mismatch, {})
-    combined_mismatch_counts = combined_mismatch_totals.setdefault(
-        total_mismatch, {})
-
-    # Increment the total counts
-    genus_mismatch_counts['totals'] = (
-        genus_mismatch_counts.get('totals', 0) + 1)
-    combined_mismatch_counts['totals'] = (
-        combined_mismatch_counts.get('totals', 0) + 1)
-
-    # Get forward and reverse mismatch details
-    forward_mismatch_details = sequence_data.get(
-        'forward_mismatch_details', '0')
-    reverse_mismatch_details = sequence_data.get(
-        'reverse_mismatch_details', '0')
-
-    # Combine mismatch details
-    total_details = '{forward}, {reverse}'.format(
-        forward=(
-            forward_mismatch_details if forward_mismatch_details else '0'
-        ),
-        reverse=(
-            reverse_mismatch_details if reverse_mismatch_details else '0'
-        )
-    )
-
-    # Increment the mismatch details counts
-    genus_mismatch_counts[total_details] = (
-        genus_mismatch_counts.get(total_details, 0) + 1)
-    combined_mismatch_counts[total_details] = (
-        combined_mismatch_counts.get(total_details, 0) + 1)
-
-    return totals
-
-
-def update_mismatch_details_from_report(
-    *,  # Enforce keyword arguments
-    details: Dict[str, Any],
-    genus: str,
-    panel_name: str,
-    primer_name: str,
-    sequence_data: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Updates mismatch details in the details dictionary.
-
-    Updates mismatch details directly from the report data.
-
-    Args:
-        details: Dictionary to store the mismatch details.
-        genus: Name of the genus.
-        panel_name: Name of the panel.
-        primer_name: Name of the primer.
-        sequence_data: Sequence data from the report.
-
-    Returns:
-        Dict[str, Any]: The updated details dictionary.
-    """
-    for mismatch_type in ['forward', 'reverse']:
-        # Get mismatch details and count from sequence data
-        mismatch_details = sequence_data.get(
-            '{mismatch_type}_mismatch_details'.format(
-                mismatch_type=mismatch_type))
-        mismatch = sequence_data.get(
-            '{mismatch_type}_mismatch'.format(mismatch_type=mismatch_type))
-
-        # If no mismatch details, continue
-        if not mismatch_details:
-            continue
-
-        for location in [genus, 'combined']:
-            # Get panel data, initializing if necessary
-            if location not in details[primer_name][panel_name]:
-                details[primer_name][panel_name][location] = {}
-
-            # Initialize mismatch details dictionary if necessary
-            mismatch_details_key = '{mismatch_type}_details'.format(
-                mismatch_type=mismatch_type)
-            if mismatch_details_key not in details[primer_name][panel_name][location]:
-                details[primer_name][panel_name][location][mismatch_details_key] = {}
-
-            # Initialize mismatch counts dictionary if necessary
-            mismatch_counts_key = '{mismatch_type}_mismatches'.format(
-                mismatch_type=mismatch_type)
-            if mismatch_counts_key not in details[primer_name][panel_name][location]:
-                details[primer_name][panel_name][location][mismatch_counts_key] = {}
-
-            # Increment the mismatch details count
-            if mismatch_details not in details[primer_name][panel_name][location][mismatch_details_key]:
-                details[primer_name][panel_name][location][mismatch_details_key][mismatch_details] = 0
-            details[primer_name][panel_name][location][mismatch_details_key][mismatch_details] += 1
-
-            # Increment the mismatch count
-            if mismatch:
-                if mismatch not in details[primer_name][panel_name][location][mismatch_counts_key]:
-                    details[primer_name][panel_name][location][mismatch_counts_key][mismatch] = 0
-                details[primer_name][panel_name][location][mismatch_counts_key][mismatch] += 1
-    return details
-
-
-def calculate_panel_percentage_from_counts(
-    *,  # Ensure that the following arguments are keyword arguments
-    panel_total: int,
-    panel_positive: int
-) -> Dict:
-    """
-    Calculates and returns panel percentage.
-
-    Args:
-        panel_total (int): Total count for the panel.
-        panel_positive (int): Positive count for the panel.
-
-    Returns:
-        Dict: Panel percentage details.
-    """
-    try:
-        percent = float(
-            '{:.2f}'.format(panel_positive / panel_total * 100))
-    except ZeroDivisionError:
-        percent = 0.00
-
-    print("panel_total: {}".format(panel_total))
-    print("panel_positive: {}".format(panel_positive))
-
-    return {
-        'percent': percent,
-        'positive': panel_positive,
-        'total': panel_total
-    }
-
-
-def calculate_totals(sequence, totals, primer_name, panel_name, genus):
-    if genus not in totals[primer_name][panel_name]:
-        totals[primer_name][panel_name][genus] = dict()
-    if 'combined' not in totals[primer_name][panel_name]:
-        totals[primer_name][panel_name]['combined'] = dict()
-    if 'total_mismatch' not in totals[primer_name][panel_name][genus]:
-        totals[primer_name][panel_name][genus]['total_mismatch'] = dict()
-        totals[primer_name][panel_name]['combined']['total_mismatch'] = dict()
-    total_mismatch = int(sequence.total_mismatch)
-    if total_mismatch not in totals[primer_name][panel_name][genus]['total_mismatch']:
-        totals[primer_name][panel_name][genus]['total_mismatch'][total_mismatch] = dict()
-        totals[primer_name][panel_name]['combined']['total_mismatch'][total_mismatch] = dict()
-    if 'totals' not in totals[primer_name][panel_name][genus]['total_mismatch'][total_mismatch]:
-        totals[primer_name][panel_name][genus]['total_mismatch'][total_mismatch]['totals'] = 0
-        totals[primer_name][panel_name]['combined']['total_mismatch'][total_mismatch]['totals'] = 0
-    totals[primer_name][panel_name][genus]['total_mismatch'][total_mismatch]['totals'] += 1
-    totals[primer_name][panel_name]['combined']['total_mismatch'][total_mismatch]['totals'] += 1
-    total_details = '{forward}, {reverse}'.format(
-        forward=sequence.forward_mismatch_details if sequence.forward_mismatch_details else '0',
-        reverse=sequence.reverse_mismatch_details if sequence.reverse_mismatch_details else '0'
-    )
-    if total_details not in totals[primer_name][panel_name][genus]['total_mismatch'][total_mismatch]:
-        totals[primer_name][panel_name][genus]['total_mismatch'][total_mismatch][total_details] = 0
-    if total_details not in totals[primer_name][panel_name]['combined']['total_mismatch'][total_mismatch]:
-        totals[primer_name][panel_name]['combined']['total_mismatch'][total_mismatch][total_details] = 0
-    totals[primer_name][panel_name][genus]['total_mismatch'][total_mismatch][total_details] += 1
-    totals[primer_name][panel_name]['combined']['total_mismatch'][total_mismatch][total_details] += 1
-    # print(totals)
-    # if sequence.forward_mismatch_details and sequence.reverse_mismatch_details:
-    # print(sequence.seqid, sequence.forward_mismatch_details, sequence.reverse_mismatch_details,
-    #           sequence.total_mismatch)
-    return totals
-
-
 def _upload_summary_excel(blob_client, container_name, request):
     """
     Create a consolidated Excel report and upload it to Azure Blob Storage.
@@ -2573,6 +1375,13 @@ def _upload_summary_excel(blob_client, container_name, request):
 
     if not isinstance(report, dict):
         return
+
+    from olc_webportalv2.primer_finder.validator_gene_reports import (
+        _gene_percent_match,
+        _gene_query_key,
+        _gene_report_key,
+        _gene_value,
+    )
 
     primer_fields = [
         ("amplicon length", "amplicon_length"),
@@ -2758,8 +1567,8 @@ def _upload_summary_excel(blob_client, container_name, request):
 
     def _probe_values(data, primer_name=None):
         """Return probe alignment values and the configured pass decision."""
-        probe_data = data.get('probe') if isinstance(data, dict) else None
-        if not isinstance(probe_data, dict):
+        probe_info = _probe_info_for_target(data, primer_name)
+        if probe_info is None:
             return {
                 'probe_presence': 'Absent',
                 'probe_gaps': 'ND',
@@ -2770,9 +1579,6 @@ def _upload_summary_excel(blob_client, container_name, request):
                 'probe_percent_identity': 'ND',
                 'probe_total_differences': 'ND',
             }
-        probe_info = probe_data.get('probe', probe_data)
-        if not isinstance(probe_info, dict):
-            probe_info = {}
         percent_id = _get_field(
             probe_info, ['percent_id', 'percent_identity'], 0
         )
@@ -2943,7 +1749,7 @@ def _upload_summary_excel(blob_client, container_name, request):
 
     # Load model data because query/ref strings and primer sequences may not
     # be included in request.report.
-    if isinstance(request, VerifierRequest):
+    if isinstance(request, PrimerVerifierRequest):
         sequence_model = VerifierSEQID
         primer_set_model = VerifierPrimerSet
         request_filter = "panel__verifier_request_id"
@@ -3426,8 +2232,26 @@ def _upload_summary_excel(blob_client, container_name, request):
                 scalar_benchmark = getattr(request, benchmark_attribute, '')
                 panel_benchmarks = [scalar_benchmark] if scalar_benchmark else []
             benchmark_name = benchmark_panel_by_row.get((panel_name, seqid))
-            if not benchmark_name and len(panel_benchmarks) == 1:
-                benchmark_name = panel_benchmarks[0]
+            selected_benchmarks = [
+                str(name or '').strip().lower()
+                for name in panel_benchmarks
+                if str(name or '').strip()
+            ]
+            if not benchmark_name:
+                if (
+                    'bds-listeria' in selected_benchmarks
+                    and str(seqid).upper().startswith('BDS-LM')
+                ):
+                    benchmark_name = 'bds-listeria'
+                else:
+                    other_benchmarks = [
+                        name for name in selected_benchmarks
+                        if name != 'bds-listeria'
+                    ]
+                    if len(other_benchmarks) == 1:
+                        benchmark_name = other_benchmarks[0]
+                    elif len(selected_benchmarks) == 1:
+                        benchmark_name = selected_benchmarks[0]
             benchmark_label = benchmark_labels.get(
                 str(benchmark_name or '').strip().lower(),
                 benchmark_name or 'ND',
@@ -3435,8 +2259,7 @@ def _upload_summary_excel(blob_client, container_name, request):
             worksheet.write(row, 6, benchmark_label, cell_format)
             benchmark_versions = request.benchmark_versions or {}
             benchmark_version = benchmark_versions.get(
-                str(panel_benchmarks[0]).lower()
-                if panel_benchmarks else '',
+                str(benchmark_name or '').strip().lower(),
                 ''
             )
             metadata_result = _model_value(metadata, "result", "")
@@ -3735,14 +2558,12 @@ def _upload_summary_excel(blob_client, container_name, request):
         workbook.close()
 
         blob_name = "reports/{0}_summary_report.xlsx".format(container_name)
-        blob_client.create_blob_from_path(
-            container_name=container_name,
-            blob_name=blob_name,
-            file_path=temp_path,
-            content_settings=ContentSettings(
-                content_type=(
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                )
+        blob_client.upload_file(
+            container_name,
+            blob_name,
+            temp_path,
+            content_type=(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             ),
         )
     finally:
@@ -3754,8 +2575,8 @@ def _upload_summary_excel(blob_client, container_name, request):
 
 def _archive_reports_and_upload(
     *,  # Force keyword args
-    blob_client: BlockBlobService,
-    container_name: str
+    blob_client,
+    container_name: str,
 ):
     """
     Download all blobs under reports/, zip them, and upload the archive to the
@@ -3764,56 +2585,41 @@ def _archive_reports_and_upload(
 
     # Collect the list of report blobs (prefix 'reports/')
     report_blobs = [
-        b
-        for b in blob_client.list_blobs(
-            container_name=container_name, prefix="reports/"
-        )
-    ]
-
-    # Azure may return virtual-folder marker blobs such as "reports/gene"
-    # alongside the files below them. They must not be downloaded as files.
-    report_names = [blob.name.rstrip('/') for blob in report_blobs]
-    report_blobs = [
-        blob for blob in report_blobs
-        if blob.name.rstrip('/') and not blob.name.endswith('/') and not any(
-            other.startswith(blob.name.rstrip('/') + '/')
-            for other in report_names
-        )
+        b for b in blob_client.list_objects(container_name, prefix='reports/')
     ]
 
     if not report_blobs:
         # Nothing to archive
-        return "{0}_reports.zip".format(container_name)
+        return f'{container_name}_reports.zip'
 
     with tempfile.TemporaryDirectory() as tmpdir:
         # Local base "reports" dir to mirror the virtual folder
-        local_reports_dir = os.path.join(tmpdir, "reports")
-        os.makedirs(local_reports_dir, exist_ok=True)
+        local_reports_dir = os.path.join(tmpdir, 'reports')
+        os.makedirs(local_reports_dir)
 
         # Download each blob to the temp dir
-        for b in report_blobs:
-            local_path = os.path.join(tmpdir, b.name)  # includes 'reports/...' in path
-            local_dir = os.path.dirname(local_path)
-            if not os.path.isdir(local_dir):
-                os.makedirs(local_dir, exist_ok=True)
-            blob_client.get_blob_to_path(
-                container_name=container_name, blob_name=b.name, file_path=local_path
-            )
+        _download_storage_objects(
+            blob_service=blob_client,
+            container_name=container_name,
+            blobs=report_blobs,
+            run_folder=tmpdir,
+        )
 
         # Create zip archive that includes the "reports" folder at top-level
-        base_name = os.path.join(tmpdir, "{0}_reports".format(container_name))
+        base_name = os.path.join(tmpdir, f'{container_name}_reports')
         archive_path = shutil.make_archive(
-            base_name=base_name, format="zip",
+            base_name=base_name,
+            format='zip',
             root_dir=tmpdir,
-            base_dir="reports"
+            base_dir='reports',
         )
 
         # Upload to the container root
-        zip_blob_name = "{0}_reports.zip".format(container_name)
-        blob_client.create_blob_from_path(
-            container_name=container_name,
-            blob_name=zip_blob_name,
-            file_path=archive_path,
-            content_settings=ContentSettings(content_type="application/zip"),
+        zip_blob_name = f'{container_name}_reports.zip'
+        blob_client.upload_file(
+            container_name,
+            zip_blob_name,
+            archive_path,
+            content_type='application/zip',
         )
         return zip_blob_name

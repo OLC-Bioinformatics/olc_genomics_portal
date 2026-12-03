@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {#Head container#}
 {% load static %}
-{% load bootstrap %}
 {% load crispy_forms_tags %}
 {% load i18n widget_tweaks %}
 {% load render_table from django_tables2 %}
@@ -13,7 +12,7 @@
         {{ form_set.management_form }}
         {% for query in form_set %}
             <div class="sample_formset">
-                <div class="form-row">
+                <div class="row g-2">
                     <div class="form-group col-md-3 mb-0" data-tooltip='tooltip' title="{% trans 'Sample name e.g. VI0639' %}">
                         {{ query.database_fields|as_crispy_field }}
                     </div> 
@@ -37,7 +36,11 @@
 
         {% if cfiaids|length != 0 %}
         <br>
-        <input type="button" class="btn btn-dark btn-sm" style="float: left" id="myButton1" value="Show Lists of IDs" onclick="hideList()"></input>
+        <input type="button" class="btn btn-dark btn-sm" style="float: left" id="myButton1"
+               value="{% trans 'Show Lists of IDs' %}"
+               data-show-label="{% trans 'Show Lists of IDs' %}"
+               data-hide-label="{% trans 'Hide Lists of IDs' %}"
+               onclick="hideList()">
         <br><br>
         <div id="myDIV" style="display:none;">
         <div class="h-100 justify-content-center">
@@ -85,7 +88,7 @@
 {% render_table database_result %}
 </body>
 
-    <script src="{% static 'js/jquery-3.3.1.min.js' %}"></script>
+    <script src="{% static 'js/jquery-3.7.1.min.js' %}"></script>
     <link rel="stylesheet" href="https://code.jquery.com/ui/1.8.18/themes/base/jquery-ui.css" type="text/css" media="all" />
     <script src="https://code.jquery.com/ui/1.12.1/jquery-ui.js"></script>
     <script src="{% static '/js/bootstrap-datepicker.min.js' %}"></script>
@@ -134,16 +137,14 @@
   <script type="text/javascript">
     function hideList() {
         let x = document.getElementById("myDIV");
+        let button = document.getElementById("myButton1");
         if (x.style.display === "none") {
             x.style.display = "block";
+            button.value = button.dataset.hideLabel;
         } else {
             x.style.display = "none";
+            button.value = button.dataset.showLabel;
         }
-    if (document.getElementById("myButton1").value === 'Show Lists of IDs') {
-         document.getElementById("myButton1").value = "Hide Lists of IDs";
-    } else {
-        document.getElementById("myButton1").value = 'Show Lists of IDs'
-    }
     }
   </script>
 <script src="{% static 'js/datatables.min.js' %}"></script>

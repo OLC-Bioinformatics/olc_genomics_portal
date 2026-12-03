@@ -53,10 +53,13 @@ __pycache__/
 # *.mo
 # *.pot
 #
+/messages.mo
+
 # Django stuff:
 *.log
 *.db
 *.log.*
+/staticfiles/
 # local_settings.py
 # db.sqlite3
 #
@@ -79,8 +82,10 @@ __pycache__/
 # # pyenv
 # .python-version
 #
-# # celery beat schedule file
-# celerybeat-schedule
+# # Celery Beat schedule files
+celerybeat-schedule
+celerybeat-schedule-shm
+celerybeat-schedule-wal
 #
 # # SageMath parsed files
 # *.sage.py
@@ -110,6 +115,8 @@ env
 
 # Others
 celerybeat-schedule.db
+celerybeat-schedule.db-shm
+celerybeat-schedule.db-wal
 *.fasta
 olc_webportalv2/media/
 celerybeat.pid

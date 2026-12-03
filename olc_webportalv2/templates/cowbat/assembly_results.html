@@ -1,18 +1,15 @@
 {% extends "base.html" %}
 {#Head container#}
 {% load static %}
-{% load bootstrap %}
 {% load i18n widget_tweaks %}
 {% load dict_filter %}
 
 {% block content %}
 
-<!-- Link to the Assembly Home page, aligned to the right -->
-<p style="text-align: right"> <a href="{% url 'cowbat:assembly_home' %}">{%trans "Assembly Home"%}</a></p>
 <br>
 
 <!-- Display the title of the summary report -->
-<h4>Summary Report for {{ sequencing_run.run_name }} </h4>
+<h4>{% blocktrans with run_name=sequencing_run.run_name %}Summary Report for {{ run_name }}{% endblocktrans %}</h4>
 
 <!-- Start of the table -->
 <table id="assembly-table" class="table table-hover display nowrap" style="width:100%">
@@ -42,7 +39,7 @@
 </table>
 
 <!-- Include jQuery library -->
-<script src="{% static 'js/jquery-3.3.1.min.js' %}"></script>
+<script src="{% static 'js/jquery-3.7.1.min.js' %}"></script>
 
 <!-- Include DataTables JavaScript library -->
 <script src="{% static 'js/datatables.min.js' %}"></script>

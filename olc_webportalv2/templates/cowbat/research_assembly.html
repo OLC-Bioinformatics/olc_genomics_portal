@@ -2,7 +2,6 @@
 {#Head container#}
 {% load static %}
 {% load static %}
-{% load bootstrap %}
 {% load crispy_forms_tags %}
 {% load i18n %}
 {% load widget_tweaks %}
@@ -24,7 +23,6 @@
 </div>
 {% endif %}
 
-<p style="text-align: right"> <a href="{% url 'cowbat:research_assembly' %}">{%trans "Research Assembly Home"%}</a></p>
 <br>
 
 <h2>{% trans 'Research Run'%}</h2>
@@ -41,7 +39,6 @@
 </form>
 {{ form.media }}
 
-<script src="{% static 'js/jquery-3.3.1.min.js' %}"></script>
 <link rel="stylesheet" href="http://code.jquery.com/ui/1.8.18/themes/base/jquery-ui.css" type="text/css" media="all" />
 <script src="https://code.jquery.com/ui/1.12.1/jquery-ui.js"></script>
 <script src="{% static 'js/jquery.formset.js' %}"></script>

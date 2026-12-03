@@ -1,35 +1,51 @@
-from django.http import HttpResponseRedirect
+"""Apply the authenticated user's saved language to each request."""
+
+import logging
+
 from django.conf import settings
-from django.utils.deprecation import MiddlewareMixin
-from re import compile
+from django.http import HttpResponseRedirect
+from django.urls import translate_url
+from django.utils import translation
 
-EXEMPT_URLS = [compile(settings.LOGIN_URL.lstrip('/'))]
-if hasattr(settings, 'LOGIN_EXEMPT_URLS'):
-    EXEMPT_URLS += [compile(expr) for expr in settings.LOGIN_EXEMPT_URLS]
+logger = logging.getLogger(__name__)
 
 
-class LoginRequiredMiddleware(MiddlewareMixin):
-    """
-    Middleware that requires a user to be authenticated to view any page other
-    than LOGIN_URL. Exemptions to this requirement can optionally be specified
-    in settings via a list of regular expressions in LOGIN_EXEMPT_URLS (which
-    you can copy from your urls.py).
+class AccountLanguageMiddleware:
+    """Make an authenticated user's saved language authoritative."""
 
-    Requires authentication middleware and template context processors to be
-    loaded. You'll get an error if they aren't.
-    """
+    def __init__(self, get_response):
+        self.get_response = get_response
+        self.languages = {code for code, _name in settings.LANGUAGES}
 
-    def process_request(self, request):
-        assert hasattr(request, 'user'), "The Login Required middleware\
- requires authentication middleware to be installed. Edit your\
- MIDDLEWARE_CLASSES setting to insert\
- 'django.contrib.auth.middlware.AuthenticationMiddleware'. If that doesn't\
- work, ensure your TEMPLATE_CONTEXT_PROCESSORS setting includes\
- 'django.core.context_processors.auth'."
-        authenticated = request.user.is_authenticated
-        if callable(authenticated):
-            authenticated = authenticated()
-        if not authenticated:
-            path = request.path_info.lstrip('/')
-            if not any(m.match(path) for m in EXEMPT_URLS):
-                return HttpResponseRedirect(settings.LOGIN_URL)
+    def __call__(self, request):
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated:
+            language = user.language
+            if language in self.languages:
+                path_language = translation.get_language_from_path(
+                    request.path_info
+                )
+                if path_language and path_language != language:
+                    full_path = request.get_full_path()
+                    translated_path = translate_url(full_path, language)
+                    if translated_path == full_path:
+                        path, separator, query = full_path.partition("?")
+                        old_prefix = f"/{path_language}"
+                        if path == old_prefix or path.startswith(
+                            f"{old_prefix}/"
+                        ):
+                            translated_path = (
+                                f"/{language}{path[len(old_prefix):]}"
+                                f"{separator}{query}"
+                            )
+                    if translated_path != full_path:
+                        return HttpResponseRedirect(translated_path)
+                translation.activate(language)
+                request.LANGUAGE_CODE = language
+            else:
+                logger.warning(
+                    "Ignoring unsupported language %r for user %s",
+                    language,
+                    user.pk,
+                )
+        return self.get_response(request)

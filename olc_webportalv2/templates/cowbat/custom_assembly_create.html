@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 {% load static %}
-{% load bootstrap %}
 {% load i18n widget_tweaks %}
 {% load crispy_forms_tags %}
 {% block content %}
@@ -13,7 +12,6 @@
 </div>
 {% endif %}
 
-<p style="text-align: right"> <a href="{% url 'cowbat:research_assembly' %}">{%trans "Research Assembly Home"%}</a></p>
 <br>
 
 <h2>{% trans "Set run name and arguments"%}</h2>
@@ -31,5 +29,6 @@
 <link rel="stylesheet" type="text/css" href="{% static 'css/basic.css' %}"/>
 <link rel="stylesheet" type="text/css" href="{% static 'css/dropzone.css' %}"/>
 <script src="{% static 'js/dropzone.js' %}"></script>
-<script src="{% static 'js/jquery-3.3.1.min.js' %}"></script>
+<script src="{% static 'js/dropzone_i18n.js' %}"></script>
+<script src="{% static 'js/jquery-3.7.1.min.js' %}"></script>
 {% endblock %}

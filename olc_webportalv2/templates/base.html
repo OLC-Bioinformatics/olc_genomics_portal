@@ -16,103 +16,114 @@
   <meta name="description" content="">
 
   {% block css %}
-  <!-- Compiled and minified Bootstrap 4 CSS -->
-  <link rel="stylesheet" href="{% static '/css/bootstrap.min.css' %}">
-  <link rel="stylesheet" href="{% static '/css/bootstrap-datepicker.min.css' %}">
+  <!-- Bootstrap 5 CSS -->
+  <link rel="stylesheet" href="{% static 'css/bootstrap.min.css' %}?v=5.3.8">
+  <link rel="stylesheet" href="{% static 'css/bootstrap-datepicker.min.css' %}">
 
   <!-- Project-specific CSS -->
-  <link rel="stylesheet" href="{% static '/css/project.css' %}">
+  <link rel="stylesheet" href="{% static 'css/project.css' %}?v=20261124-9">
 
   <!-- Third-party CSS libraries go here -->
   <link rel="stylesheet" href="{% static 'fonts/css/all.css' %}">
   {% endblock %}
 
+  <script src="{% url 'javascript-catalog' %}"></script>
+  <!-- Load jQuery and its DAL bridge before page-level form media initializes widgets. -->
+  <script src="{% static 'js/jquery-3.7.1.min.js' %}"></script>
+  <script src="{% static 'autocomplete_light/jquery.init.js' %}"></script>
 </head>
 
 <body>
-  <div class="m-b-1" id="main-navbar">
-    <nav class="navbar navbar-expand-md">
-      <button class="navbar-toggler navbar-toggler-right tog" type="button" data-toggle="collapse"
-        data-target="#navbarSupportedContent" aria-controls="navbarSupportedContent" aria-expanded="false"
-        aria-label="Toggle navigation">
-        <i class="fas fa-bars" style="color:white"></i>
-      </button>
+  <a class="portal-skip-link visually-hidden-focusable" href="#main-content">{% trans "Skip to main content" %}</a>
+  <div id="main-navbar">
+    <nav class="navbar navbar-expand-xl">
       <a class="navbar-brand" href="{% url 'home' %}">
-        <img style="width: 40px" id="leafy" src="{% static 'images/Leaf.svg' %}"><strong>
-          {% trans "  CFIA FoodPort" %}</strong>
+        <img class="navbar-brand-mark" id="leafy" src="{% static 'images/Leaf.svg' %}" alt="">
+        <strong>{% trans "CFIA FoodPort" %}</strong>
       </a>
+      <button class="navbar-toggler tog ms-auto" type="button" data-bs-toggle="collapse"
+        data-bs-target="#navbarSupportedContent" aria-controls="navbarSupportedContent" aria-expanded="false"
+        aria-label="{% trans 'Toggle navigation' %}">
+        <i class="fas fa-bars" aria-hidden="true"></i>
+      </button>
       <div class="collapse navbar-collapse" id="navbarSupportedContent">
-        <ul class="navbar-nav mr-auto">
-          <li class="nav-item active">
-            <a class="nav-link" href="{% url 'home' %}">{% trans "Home " %}<i class="fas fa-home"></i></a>
+        <ul class="navbar-nav me-auto">
+          <li class="nav-item">
+            <a class="nav-link" href="{% url 'home' %}">{% trans "Home " %}<i class="fas fa-home" aria-hidden="true"></i></a>
           </li>
-          <li class="nav-item active">
+          <li class="nav-item">
             <div class="dropdown">
-              <button class="btn btn-outline dropdown-toggle" type="button" id="metadataDropdownButton"
-                data-toggle="dropdown">{% trans "Explore" %}</button>
+              <button class="nav-link dropdown-toggle" type="button" id="metadataDropdownButton"
+                data-bs-toggle="dropdown" aria-expanded="false">{% trans "Explore" %}</button>
               <div class="dropdown-menu" aria-labelledby="metadataDropdownButton">
-                <a class="dropdown-item" href="{% url 'sequence_database:database_home' %}">{% trans "Database" %} </a>
-                <a class="dropdown-item" href="{% url 'metadata:metadata_home' %}">{% trans "Search " %}<i
-                    class="fas fa-search"></i></a>
-                <a class="dropdown-item" href="{% url 'metadata:metadata_browse' %}">{% trans "Browse " %}<i
-                    class="fas fa-book"></i></a>
+                <a class="dropdown-item" href="{% url 'sequence_database:database_home' %}">{% trans "Database" %}
+                  <i class="fas fa-database" aria-hidden="true"></i></a>
+                <a class="dropdown-item" href="{% url 'metadata:metadata_home' %}">{% trans "Search" %} <i
+                    class="fas fa-search" aria-hidden="true"></i></a>
+                <a class="dropdown-item" href="{% url 'metadata:metadata_browse' %}">{% trans "Browse " %} <i
+                    class="fas fa-book-open" aria-hidden="true"></i></a>
                 <a class="dropdown-item" href="{% url 'metadata:metadata_submit' %}">{% trans "Forms " %} <i
-                    class="fas fa-file-pdf"></i></a>
+                    class="fas fa-file-alt" aria-hidden="true"></i></a>
                 <a class="dropdown-item" href="{% url 'metadata_upload:upload_files' %}">{% trans "Updata Metadatabase " %} <i
-                  class="fas fa-folder"></i></a>
-                    <a class="dropdown-item" href="{% url 'filezone:filezone' %}">{% trans "FileZone " %} <i
-                  class="fas fa-folder"></i></a>
+                  class="fas fa-file-upload" aria-hidden="true"></i></a>
+                    <a class="dropdown-item" href="{% url 'filezone:filezone' %}">{% trans "FileZone" %} <i
+                  class="fas fa-folder-open" aria-hidden="true"></i></a>
               </div>
             </div>
           </li>
 
-          <li class="nav-item active">
+          <li class="nav-item">
             <a class="nav-link" href="{% url 'data:data_home' %}">{% trans "Retrieve " %}<i
-                class="far fa-file-alt"></i></a>
+                class="far fa-file-alt" aria-hidden="true"></i></a>
           </li>
 
-          <li class="nav-item active">
-            <a class="nav-link" href="{% url 'cowbat:assembly_home' %}">{% trans "Assembly " %}<i
-                class="fas fa-cogs"></i></a>
+          <li class="nav-item">
+            <a class="nav-link" href="{% url 'cowbat:assembly_home' %}">{% trans "Assembly" %} <i
+                class="fas fa-cogs" aria-hidden="true"></i></a>
           </li>
+          <li class="nav-item">
           <div class="dropdown">
-            <button class="btn btn-outline dropdown-toggle" type="button" id="dropdownMenuButton"
-              data-toggle="dropdown">{% trans "Analyze" %}</button>
+            <button class="nav-link dropdown-toggle" type="button" id="dropdownMenuButton"
+              data-bs-toggle="dropdown" aria-expanded="false">{% trans "Analyze" %}</button>
             <div class="dropdown-menu" aria-labelledby="dropdownMenuButton">
                <a class="dropdown-item" href="{% url 'cowbat:research_assembly' %}">{% trans "Research Assembly " %}<i
-                class="fas fa-cogs"></i></a>
+                class="fas fa-cubes" aria-hidden="true"></i></a>
               <a class="dropdown-item" href="{% url 'geneseekr:geneseekr_home' %}">{% trans "Find Genes " %}<i
-                  class="fas fa-microscope"></i></a>
+                  class="fas fa-microscope" aria-hidden="true"></i></a>
               <a class="dropdown-item" href="{% url 'geneseekr:tree_home' %}">{% trans "Create Tree " %}<i
-                  class="fas fa-seedling"></i></a>
+                  class="fas fa-seedling" aria-hidden="true"></i></a>
               <a class="dropdown-item" href="{% url 'geneseekr:amr_home' %}">{% trans "Investigate AMR " %}<i
-                  class="fas fa-vial"></i></a>
+                  class="fas fa-vial" aria-hidden="true"></i></a>
               <a class="dropdown-item" href="{% url 'geneseekr:prokka_home' %}">{% trans "Annotate " %}<i
-                  class="far fa-comment-alt"></i></a>
+                  class="fas fa-file-alt" aria-hidden="true"></i></a>
               <a class="dropdown-item" href="{% url 'geneseekr:neighbor_home' %}">{% trans "Find Near Neighbors " %}<i
-                  class="fas fa-code-branch"></i></a>
-              <a class="dropdown-item" href="{% url 'vir_typer:vir_typer_home' %}">VirusTyper <i
-                  class="fas fa-pastafarianism"></i></a>
+                  class="fas fa-code-branch" aria-hidden="true"></i></a>
+              <a class="dropdown-item" href="{% url 'vir_typer:vir_typer_home' %}">{% trans "VirusTyper" %} <i
+                  class="fas fa-biohazard" aria-hidden="true"></i></a>
               <a class="dropdown-item" href="{% url 'primer_finder:primer_home' %}">{% trans "Find Primers " %}
-                <i class="fas fa-align-right"></i></a>
+                <i class="fas fa-vials" aria-hidden="true"></i></a>
               <a class="dropdown-item" href="{% url 'ampliseq:ampliseq' %}">{% trans "16S rRNA Analyses " %}
-                <i class="fas fa-barcode"></i></a>
+                <i class="fas fa-barcode" aria-hidden="true"></i></a>
               <a class="dropdown-item" href="{% url 'cowsnphr:cowsnphr' %}">{% trans "Locate SNVs " %}
-                <i class="fas fa-tractor"></i></a>
+                <i class="fas fa-dna" aria-hidden="true"></i></a>
               </div>
           </div>
+          </li>
 
         </ul>
 
         <ul class="navbar-nav settings">
           {# Language selection #}
-          <li class="nav-item active">
-            <form action="{% url 'set_language' %}" method="post" class="dropdown">
+          <li class="nav-item">
+            <form action="{% url 'set_language' %}" method="post" class="nav-language-form">
               {% csrf_token %}
               {% get_current_language as LANGUAGE_CODE %}
               {% get_available_languages as LANGUAGES %}
+              <input type="hidden" name="next" value="{{ request.get_full_path }}">
+              <label class="visually-hidden" for="portal-language">{% trans "Language" %}</label>
               <div class="form-group">
-                <select name="language" class="form-control sel-lang" onchange="this.form.submit()">
+                <select id="portal-language" name="language" class="form-select form-select-sm sel-lang"
+                  onchange="this.form.submit()">
                   {% for language in LANGUAGES %}
                   <option value="{{ language.0 }}" {% if language.0 == LANGUAGE_CODE %}selected="selected" {% endif %}>
                     {{ language.1 }}
@@ -123,25 +134,20 @@
             </form>
           </li>
           {% if request.user.is_authenticated %}
-          <li class="nav-item active">
+          <li class="nav-item">
             {# URL provided by django-allauth/account/urls.py #}
             <a class="nav-link" href="{% url 'users:detail' request.user.username  %}">{% trans "Profile" %} <i
                 class="fas fa-user-circle"></i></a>
           </li>
 
-          {% if MICROSOFT_AUTH_ENABLED %}
-          <li class="nav-item active">
-            {# URL provided by microsoft_authentication.urls #}
-            <a class="nav-link" href="{% url 'microsoft_authentication:microsoft_authentication_logout' %}">{% trans "Sign Out" %} <i
-                class="fas fa-sign-out-alt"></i></a>
-          </li>
-          {% else %}
-          <li class="nav-item active">
+          <li class="nav-item">
             {# URL provided by django-allauth/account/urls.py #}
-            <a class="nav-link" href="{% url 'account_logout' %}">{% trans "Sign Out" %} <i
-                class="fas fa-sign-out-alt"></i></a>
+            <form method="post" action="{% url 'account_logout' %}">
+              {% csrf_token %}
+              <button class="nav-link border-0 bg-transparent" type="submit">{% trans "Sign Out" %} <i
+                  class="fas fa-sign-out-alt"></i></button>
+            </form>
           </li>
-          {% endif %}
 
           {% else %}
             {% if MICROSOFT_AUTH_ENABLED %}
@@ -171,175 +177,171 @@
     </nav>
   </div>
   <br>
-  <div class="browserAlert" style='display: none;'><i class="fas fa-exclamation-triangle fa-lg"></i> <b> {% trans "You are using Internet Explorer, which is no longer supported. Chrome, Firefox or Edge is recommended for use of the FoodPort. "%} </b> </div>
+  <div class="browserAlert container" id="browser-alert" role="alert" style="display: none;">
+    <i class="fas fa-exclamation-triangle fa-lg" aria-hidden="true"></i>
+    <strong>{% trans "You are using Internet Explorer, which is no longer supported. Chrome, Firefox or Edge is recommended for use of the FoodPort. " %}</strong>
+  </div>
 
-  <div class="container">
-    {#This is where alert messages will appear (i.e. successful signin)#}
-    <br>
+  <main class="container portal-main" id="main-content">
     {% if messages %}
+    <div class="portal-messages" aria-live="polite">
     {% for message in messages %}
-    <div class="container">
       <div class="alert {% if message.tags %}alert-{{ message.tags|handle_multivaluedict }}{% endif %}">{{ message }}</div>
-    </div>
     {% endfor %}
+    </div>
     {% endif %}
 
-    <br>
+    {% if app_home_route %}
+    {% include "includes/app_home_button.html" %}
+    {% endif %}
 
     {% block content %}
-    <p class="lead h6" style="text-align:center">
-      <span class="h1">
-        <b>{% trans "CFIA FoodPort" %}</b>
-        <i class="fas fa-dna"></i>
-      </span>
-      <br>
-    </p>
-
-    <br>
+    <header class="portal-home-header">
+      <h1>{% trans "CFIA FoodPort" %}</h1>
+    </header>
     <div class="h-100 justify-content-center">
       <div class="container">
-        <div class="card-deck mb-3 text-center">
+        <div class="card-grid mb-3">
 
-          <div class="row mx-auto">
+          <div class="row">
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Explore Data" %}</h3>
+                <h2>{% trans "Explore Data" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article1">
                   {% trans "Identify sequences for analysis. Search based on genus/species/serotype/MLST and get a list of SeqIDs/LabIDs." %}
                 </p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'metadata:metadata_home' %}">{% trans "Explore Data" %}</a>
               </div>
             </div>
 
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Get Data" %}</h3>
+                <h2>{% trans "Get Data" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article2">{% trans "Retrieve copies of files stored at OLC to analyze locally." %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'data:data_home' %}">{% trans "Get Data" %}</a>
               </div>
             </div>
 
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Assembly" %}</h3>
+                <h2>{% trans "Assembly" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article3">
                   {% trans "For submission of raw sequence data for assembly. You can also use this to get reports and assemblies from previous runs." %}
                 </p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'cowbat:assembly_home' %}">{% trans "Assembly" %}</a>
               </div>
             </div>
           </div>
 
-          <div class="row mx-auto">
+          <div class="row">
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Find Genes" %}</h3>
+                <h2>{% trans "Find Genes" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article4">
                   {% trans "Use GeneSeekr to search for any gene of interest in our assembly database." %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'geneseekr:geneseekr_home' %}">{% trans "Find Genes" %}</a>
               </div>
             </div>
 
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Create a Tree" %}</h3>
+                <h2>{% trans "Create a Tree" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article5">{% trans "Create phylogenetic trees of assemblies." %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'geneseekr:tree_home' %}">{% trans "Create Tree " %}</a>
               </div>
             </div>
 
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Investigate AMR" %}</h3>
+                <h2>{% trans "Investigate AMR" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article6">
                   {% trans "Look for AMR genes in assemblies, and find out if they're present on mobile elements or the chromosome." %}
                 </p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'geneseekr:amr_home' %}">{% trans "Investigate AMR" %}</a>
               </div>
 
             </div>
           </div>
 
-          <div class="row mx-auto">
+          <div class="row">
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Annotate Genomes" %}</h3>
+                <h2>{% trans "Annotate Genomes" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article7">{% trans "Use Prokka to perform annotations on genome assemblies." %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'geneseekr:prokka_home' %}">{% trans "Annotate Genomes" %}</a>
               </div>
             </div>
 
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>Virus Typer</h3>
+                <h2>{% trans "VirusTyper" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article8">{% trans "Perform typing on viral sequences." %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto" href="{% url 'vir_typer:vir_typer_home' %}">Virus
-                  Typer</a>
+                <a class="btn btn-primary btn-lg w-100 mt-auto" href="{% url 'vir_typer:vir_typer_home' %}">{% trans "VirusTyper" %}</a>
               </div>
             </div>
             <!--Primer Finding-->
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>PrimerFinder</h3>
+                <h2>{% trans "PrimerFinder" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article9">{% trans "Determine primer binding to assemblies" %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
-                   href="{% url 'primer_finder:primer_home' %}">PrimerFinder</a>
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
+                   href="{% url 'primer_finder:primer_home' %}">{% trans "PrimerFinder" %}</a>
               </div>
             </div>
           </div>
-           <div class="row mx-auto">
+           <div class="row">
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Analyse 16S rRNA" %}</h3>
+                <h2>{% trans "Analyse 16S rRNA" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article10">{% trans "Use AmpliSeq to analyse 16S rRNA FASTQ files" %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'ampliseq:ampliseq' %}">{% trans "Ampliseq" %}</a>
               </div>
             </div>
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "Analyse SNVs" %}</h3>
+                <h2>{% trans "Analyse SNVs" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
                 <p id="article11">{% trans "Use COWSNPhR to locate SNVs using FASTQ files" %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'cowsnphr:cowsnphr' %}">{% trans "COWSNPhR" %}</a>
               </div>
             </div>
             <div class="card mb-4 box-shadow">
               <div class="card-header">
-                <h3>{% trans "FileZone" %}</h3>
+                <h2>{% trans "FileZone" %}</h2>
               </div>
               <div class="card-body d-flex flex-column">
-                <p id="article11">{% trans "Use FileZone to upload, download, or rename files in containers" %}</p>
-                <a class="btn btn-primary btn-lg btn-block mt-auto"
+                <p id="article12">{% trans "Use FileZone to upload, download, or rename files in containers" %}</p>
+                <a class="btn btn-primary btn-lg w-100 mt-auto"
                   href="{% url 'filezone:filezone' %}">{% trans "FileZone" %}</a>
               </div>
             </div>
@@ -347,17 +349,15 @@
         </div>
       </div>
     </div>
-  </div>
+  </main>
   {% endblock content %}
 
 
   <!-- JavaScript
     ================================================== -->
   {% block javascript %}
-  <!-- Required by Bootstrap 4 -->
-  <script src="{% static 'js/jquery-3.3.1.min.js' %}"></script>
-  <script src="{% static 'js/popper.min.js' %}"></script>
-  <script src="{% static 'js/bootstrap.min.js' %}"></script>
+    <!-- Bootstrap 5 bundle and project JavaScript -->
+  <script src="{% static 'js/bootstrap.min.js' %}?v=5.3.8"></script>
   <!-- Third-party javascript libraries go here -->
   <script src="{% static 'js/sweetalerts.js'%}"></script>
   <script src="{% static 'js/core.js' %}"></script>
@@ -366,23 +366,18 @@
   <script src="{% static 'js/js/all.js' %}"></script>
 
   <!-- Project specific Javascript goes in this file -->
-  <script src="{% static 'js/project.js' %}"></script>
+  <script src="{% static 'js/project.js' %}?v=20261110"></script>
   <script type="text/javascript">
-    if (bowser.name == "Internet Explorer") {
-      //IE doesn't like nice things - this adjusts the image so it is not distorted
+    if (bowser.name === "Internet Explorer") {
       document.getElementById("leafy").style.width = "50px";
       document.getElementById("leafy").style.height = "50px";
-      document.getElementsByClassName('card-deck')[0].style.display = 'inline';
-      document.getElementsByClassName('browserAlert')[0].style.display = 'block';
-    }
-    if (bowser.name == "Firefox") {
-      document.getElementsByTagName("select")[0].className = "fox";
+      document.getElementById("browser-alert").style.display = "block";
     }
 
     function getLanguage() {
       var lang = document.documentElement.lang;
       if (lang === "fr") {
-        return '//cdn.datatables.net/plug-ins/1.10.6/i18n/French.json'
+        return "{% static 'js/datatables-fr.json' %}";
       }
     }
   </script>

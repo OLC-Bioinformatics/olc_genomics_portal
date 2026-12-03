@@ -1,513 +1,84 @@
-[![Build status](https://travis-ci.org/OLC-Bioinformatics/olc_genomics_portal.svg?master)](https://travis-ci.org/olc-bioinformatics)
+# FoodPort Genomics Portal
 
-OLC Webportal V2
-================
+[![Build Status](https://dev.azure.com/CFIA-DevOps-ACIA/FoodPort/_apis/build/status%2FFoodport-CI?branchName=dev)](https://dev.azure.com/CFIA-DevOps-ACIA/FoodPort/_build/latest?definitionId=1064&branchName=dev)
 
-A web portal for accessing CFIA genomic data, with some tools included.
+FoodPort is a web portal for searching CFIA genomic metadata and data, running
+sequence-analysis workflows, and managing research assemblies. It runs with
+Docker Compose and currently uses Azure for cloud storage and Batch processing.
 
-The portal itself runs via docker-compose, and submits jobs to Azure Batch Service.
+## Documentation
 
-## Installing
+- [User guide](docs/user-guide.md): portal navigation and common workflows.
+- [Developer guide](docs/development.md): local setup, architecture, and branch
+  workflow.
+- [Testing guide](docs/testing.md): isolated database, Django, and browser tests.
+- [Deployment guide](docs/deployment.md): Azure DevOps pipelines, deployment
+  secrets, and operational procedures.
+- [Portal operations runbook](docs/portal-operations.md): service health,
+  background-job triage, and safe recovery.
+- [Redmine Assistant operations guide](docs/redmine-assistant/README.md).
+- [Nanopore desktop GUI guide](docs/README.md) and [Nanopore API
+  contract](docs/nanopore-api.md).
 
-You will need to: 
+## Main workflows
 
-- clone this repository
-- have docker-compose installed and working on your system
-- have an azure storage and azure batch account
-- have a sentry.io account and django dsn set up (see https://docs.sentry.io/platforms/python/django/ - this lets 
-you get emails/notifications whenever things go wrong!)
+- Explore genomic metadata, browse/search records, and retrieve sequence data.
+- Assemble data from existing Blob containers or upload and manage research
+  FASTQ runs.
+- Run analyses such as gene search, AMR investigation, annotation, Virus Typer,
+  PrimerValidator, PrimerVerifier, 16S, and SNV location.
+- Stream Nanopore POD5 files through the companion desktop application.
 
-## Setup
+Which pages and datasets are available depends on account permissions and
+deployment configuration. See the [user guide](docs/user-guide.md) for workflow
+orientation.
 
-#### Azure Setup
-- create a custom VM image with tools you want to be able to run through the portal installed, and have it registered
-as an app through the azure portal that has access to batch service. This image must be in the same subscription as
-your Azure Batch account
-- The VM should have a `/databases` folder with any resources you need to run assembly pipeline/other things,
-and a `/envs` folder where conda environments are stored - see the `tasks.py` of various apps to see the commands that
-the VM actually runs
-- create a container called `raw-data` in your Azure storage account and store .fastq.gz files there - it's assumed that
-they're MiSeq files that start with SEQIDs **NOTE: No tools in the portal currently use raw data. This is a future TODO**
-- create a container called `processed-data` in your Azure storage account and put your illumina assemblies there. It's 
-assumed that they're named in the format seqid.fasta
+## Run locally
 
-
-#### Making Your Env File
-
-Create a file called `env` that has the following variables that the portal will use:
-
-```
-DB_NAME=yourpostgresdbname
-DB_USER=yourpostgresdbuser
-DB_PASS=yourdbpassword
-DB_SERVICE=postgres
-DB_PORT=5432
-SECRET_KEY=yourdjangosecretkey
-AZURE_ACCOUNT_NAME=yourazurestorageaccount
-AZURE_ACCOUNT_KEY=yourazurestoragekey
-BATCH_ACCOUNT_NAME=azurebatchaccountname
-BATCH_ACCOUNT_URL=https://azurebatchaccountname.canadacentral.batch.azure.com
-BATCH_ACCOUNT_KEY=batchaccountkey
-EMAIL_HOST_USER=youremail@gmail.com
-EMAIL_HOST_PASSWORD=emailpassword
-VM_IMAGE=/subscriptions/subscription_id/resourceGroups/subscription/providers/Microsoft.Compute/images/image_name
-SENTRY_DSN=your_sentry_dsn
-```
-
-The Dev deployment pipeline receives its environment values from the
-`FoodPort-Dev-Portal-Secrets` Azure DevOps variable group and transfers them to
-the VM over SSH. The VM does not need Key Vault access for deployment. The
-active `AzureBatch` submission client uses the VM's system-assigned managed
-identity; legacy COWBAT Batch API paths still use `BATCH_ACCOUNT_KEY`. Do not configure
-`VM_CLIENT_ID`, `VM_SECRET`, or `VM_TENANT`. `ENTRA_TENANT_ID` remains a
-non-secret setting for Microsoft sign-in; it is separate from the removed VM
-service-principal credentials.
-
-#### Research run file management
-
-The Research Assembly page includes **Upload and Manage FASTQ** for containers
-that already exist in Blob Storage. From there, authenticated users can browse
-the run's files, upload additional files, remove selected files, rename the run,
-and submit it for assembly. Submission requires at least one complete R1/R2
-FASTQ pair; any `SampleSheet.csv` is also checked against the uploaded samples.
-Container renames run asynchronously, and the page reports their status.
-
-#### Task monitoring
-
-Tasks run on the portal are executed via celery. You can use the nice interface provided
-by [flower](https://flower.readthedocs.io/en/latest/index.html) to monitor tasks.
-
-Flower is set up to use some basic authentication - you can either a username/password in your `docker-compose.yml` by 
-changing `$FLOWER_USER` and `$FLOWER_PASSWORD`, or you can just set the environmental variables 
-before booting the portal.
-
-```
-export FLOWER_USER=a_flower_username
-export FLOWER_PASSWORD=a_flower_password
-```
-
-#### Booting up the portal
-
-Add your IP address to ALLOWED_HOSTS in `prod.py`, and make a directory called
-`postgres-data` in the root of your cloned dir. You should now be able to boot up the portal. You'll need the following commands (in this order, run in the root
-of the directory you cloned):
-
-- `docker-compose -f docker-compose-prod.yml build`
-- `docker-compose -f docker-compose-prod.yml up`
-
-You'll then need to get database structure set up - attach into the running web container (command will be something like
- `docker exec -it olc_genomics_portal_web_1 /bin/bash`) and run `python3 manage.py migrate` (you shouldn't need to make migrations,
- these get pushed to the repository.) At this point, the portal will be up and running, but there won't be any metadata in there,
- and so it's still pretty useless. Read on to see how to get metadata into the portal.
- 
- 
-#### Adding in metadata/sequence data so the portal isn't useless
-
-In the root of this repository there are 2 scripts used to get sequence data working - it's assumed that you're at OLC 
-and on the local network there, or they won't work at all. Here's what they do and how to use them.
-
-First, make a container in your Azure Storage account called `databases` - these scripts assume that it already exists.
-
-The `make_mash_sketch.py` script will create a mash sketch of all OLC's sequence data that the near neighbors tool needs 
-and upload the sketch to blob storage.
-To run it, just run `python make_mash_sketch.py` in a virtualenv with Azure Storage installed and provide the Azure account 
-name and key when prompted (you'll also need mash v2.1 installed and on your path). Once the script is done,
-you should be able to see a file called `sketchomatic.msh` in the `databases` blob storage container.
-
-The `make_mega_fasta.py` script will combine all of OLC's sequence files into one, make a BLAST database from it, and 
-upload the BLAST database to blob storage. You'll need to have BLAST installed on your machine to make this work, and have
-biopython/azure-storage available in your python environment. 
-
-Once both of those scripts have run, go to the machine the portal is running on and run `download_databases.py` from the root of
-this repository, providing azure account credentials when asked. This will download the files created by the
-previous two scripts from blob storage into the correct locations on your machine.
-
-Now sequence data is present, but no metadata is associated with the sequences. The metadata in the portal
-comes from OLC's access database. You'll need to export the SeqTracking and SeqMetadata queries from that database as CSV files,
-and then get them onto the machine the portal is running on. From there, attach into the web container as 
-previously described, and run `python3 manage.py upload_metadata SeqTracking.csv SeqMetadata.csv`. This should get all relevant metadata
-from those file into the portal's database. At this point, the portal should now be fully funcitonal! Woohoo!
-
-
-#### Running tests
-
-This happens automatically via Travis-CI - see `.travis.yml` for the commands used to make this work if you want to run 
-tests locally.
-
-Often, Travis decides that the tests have failed even though they haven't actually (it'll show all tests pass, but
-build exits with a non-zero code). As far as I can tell this is completely random, so you actually have to 
-go into the Travis web UI to see if tests are passing or not.
-
-## Azure DevOps deploy pipeline
-
-A separate deployment pipeline is available at `olc_genomics_portal/azure-pipelines.update.yml`.
-This pipeline is designed to run on pushes to `main`, SSH to the portal VM at `10.148.57.4`, pull the latest
-repo state, and restart the compose stack with `docker compose up -d --build`.
-
-## External Terraform repo dependency
-
-The dedicated deploy pipelines in `olc_genomics_portal/azure-pipelines-dev.yml` and
-`olc_genomics_portal/azure-pipelines-full-infra.yml` now checkout the external repository
-`FoodPort/foodport-tf` from Azure DevOps.
-That repo contains the Terraform code used by these pipelines under:
-
-- `foodport-tf/dev-vm`
-- `foodport-tf/full-infra`
-
-The pipeline uses the repo alias `foodport-tf` and checks it out to
-`$(Build.SourcesDirectory)/foodport-tf`.
-
-If you are running these pipelines, the Azure DevOps project must contain the
-`foodport-tf` repo and the pipeline must be allowed to fetch it.
-
-The dedicated deploy pipelines do not require a separate repo-specific pipeline variable for checkout when
-`foodport-tf` is an Azure Repos Git repository in the same organization. Pipeline access is handled by Azure DevOps
-repo resource authorization and the agent's OAuth credential.
-
-The new dedicated pipelines accept `sshPublicKey` as a pipeline variable only.
-The Dev VM identity still needs `Azure Batch Data Contributor` on the Batch
-account before it submits Batch jobs. It does not need `Key Vault Secrets User`
-for deployment. See [the Dev VM Terraform README](../foodport-tf/dev-vm/README.md)
-for scoped role commands and cleanup.
-
-For example, via Azure DevOps CLI:
+Install Docker Compose v2 and obtain the deployment-specific `env` file from
+the portal maintainers. Do not commit `env` or `.env` files. For local
+development, use the Compose overlay:
 
 ```bash
-az pipelines run --name "<your-dev-pipeline-name>" --branch main \
-  --variables sshPublicKey="<public-key>" destroy=false deployEnvironment=dev useHostedAgent=false bootstrapRemoteVm=false
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 ```
 
-After assigning the runtime roles to the principal ID in the `devVm` artifact,
-rerun with `bootstrapRemoteVm=true`.
-
-The bootstrap installs the GoC root CA in the MDP agent and target VM trust
-stores, configures pip and Conda to use the system CA bundle, and persists CA
-bundle settings for shell tools. The dev deployment also exports these settings
-in its non-interactive SSH command and stores them in the `foodport` Conda
-environment; `/etc/profile.d` settings alone are not loaded by that command.
-The web image also installs this CA before installing Python dependencies; do
-not use pip's `trusted-host` option to bypass certificate validation.
-
-If the repo is in a different Azure DevOps project, ensure the pipeline is authorized to access the external repo from
-Pipeline settings > Resources > Repositories, or via the repo resource permissions dialog.
-
-If you later need to run git commands against the checked-out `foodport-tf` repo from script tasks, the pipeline
-checkout also persists credentials for that repo so the task can use the repo access token.
-
-## Branch-based update workflow
-
-Because `main` is protected, use a branch-based workflow for repository changes:
-
-1. Create a new branch from `main`:
+Stop the local services without removing persistent volumes:
 
 ```bash
-git checkout -b my-feature-branch
+docker compose -f docker-compose.yml -f docker-compose.local.yml down
 ```
 
-2. Make your changes and commit them:
+See the [developer guide](docs/development.md) for prerequisites, service
+responsibilities, health checks, and safe local-development practices.
+
+## Tests
+
+Run the default Django suite with its isolated PostgreSQL test database:
 
 ```bash
-git add .
-git commit -m "Describe the change"
+docker compose -p foodport-test \
+  -f docker-compose-test.yml run --build --rm test-runner
 ```
 
-3. Push the branch upstream:
-
-```bash
-git push -u origin my-feature-branch
-```
-
-4. Open a pull request from `my-feature-branch` into `main`.
-
-5. Review, merge, and delete the branch when the PR is accepted.
-
-6. Update your local `main`:
-
-```bash
-git checkout main
-git pull origin main
-```
-
-This workflow ensures you can continue making changes without pushing directly to protected `main`.
-
-### If you forgot to create the branch first
-
-If you started working on `main` by mistake, you can still move your work to a branch.
-
-#### Case A: you have uncommitted changes
-
-```bash
-git checkout -b my-feature-branch
-git add .
-git commit -m "Describe the change"
-git push -u origin my-feature-branch
-```
-
-Then open the PR from `my-feature-branch` into `main`.
-
-This creates a branch from your current `main` state and preserves your uncommitted edits.
-
-#### Case B: you already committed on `main`
-
-If your commits are only on your local `main`, create the branch from the current state and push it:
-
-```bash
-git checkout -b my-feature-branch
-git push -u origin my-feature-branch
-```
-
-Then open the PR from `my-feature-branch` into `main`.
-
-Once your work is safely on the branch and pushed, switch back to `main` and reset it to match remote:
-
-```bash
-git checkout main
-git fetch origin
-git reset --hard origin/main
-```
-
-Use `git reset --hard` only after you have pushed or otherwise saved your work, because it discards local commits and changes.
-
-If you need to preserve any local work before cleaning `main`, use `git stash` first:
-
-```bash
-git stash push -m "work in progress"
-git checkout -b my-feature-branch
-git stash pop
-```
-
-Then commit and push from the new branch.
-
-#### Removing a local branch after GitHub deletion
-
-If the branch has already been deleted on GitHub, cleanup locally with:
-
-```bash
-git fetch --prune origin
-git branch -d my-feature-branch
-```
-
-If Git warns the branch is not fully merged and you still want to delete it:
-
-```bash
-git branch -D my-feature-branch
-```
-
-## Azure DevOps pipeline usage
-
-The current deployment pipelines are registered in the **FoodPort** Azure
-DevOps project. This inventory was checked on 2026-10-30:
-
-- `FoodPort-dev-VM` (ID 978) uses this repository's `azure-pipelines-dev.yml`.
-- `FoodPort-full-infra` (ID 979) uses this repository's `azure-pipelines-full-infra.yml`.
-- `FoodPort-update-portal` (ID 968) uses `azure-pipelines-update.yml`.
-
-The separate standalone Terraform pipelines remain registered in the
-**Virtool** project and use the `foodport-tf` Azure Repos repository:
-`foodport-tf` (ID 963), `foodport-tf (964)` (ID 964), and
-`foodport-tf (971)` (ID 971). They are documented in the `foodport-tf`
-repository's README.
-
-### Azure DevOps service connection status
-
-The current FoodPort service connection is
-`CFDC-FoodPort-service-connection`, and it uses service-principal-key
-authentication (`spnKey`). As checked on 2026-10-30, the connection
-`CFDC-FoodPort-managed-identity` does not yet exist in FoodPort.
-The Dev and full-infrastructure YAMLs currently default to that intended
-managed-identity connection name; runs will need the connection created and
-authorized first, or the parameter must be changed to another configured
-connection.
-
-For the migration, create a dedicated user-assigned managed identity and a
-managed-identity/workload-identity-federation service connection in the
-FoodPort project. Authorize only the required pipelines, and keep the existing
-service-principal connection until the new connection has been tested. Do not
-reuse `foodportbatch`, which is the Batch service identity. The portal VM's
-system-assigned identity remains separate and is used by the active
-`AzureBatch` client. Legacy COWBAT Batch paths and Blob Storage still use
-separately configured account keys. The Dev deployment's secret values are
-provided by its Azure DevOps variable group.
-
-### Pipeline purposes
-
-`olc_genomics_portal/azure-pipelines-dev.yml` is the end-to-end Dev VM deploy pipeline:
-
-- provisions the Dev VM via Terraform
-- publishes the VM IP and managed-identity principal ID
-- bootstraps the remote VM via SSH if `bootstrapRemoteVm=true`
-- deploys the portal app using downloaded artifacts and secrets
-
-`olc_genomics_portal/azure-pipelines-full-infra.yml` is the end-to-end full infra deploy pipeline:
-
-- provisions the portal infrastructure via Terraform
-- publishes the portal VM IP artifact
-- bootstraps the remote VM via SSH if `bootstrapRemoteVm=true`
-- deploys the portal app using downloaded artifacts and secrets
-
-`olc_genomics_portal/azure-pipelines.update.yml` is a separate direct app update pipeline.
-It is intended for updates to an existing portal VM and runs a repo pull and compose stack restart.
-
-### Dev VM deployment variable group
-
-The `FoodPort-Dev-VM` pipeline (ID 978) uses the `FoodPort-Dev-Portal-Secrets`
-variable group in the **FoodPort** project. The group is initially created with
-`FOODPORT_SECRET_VARIABLES_READY=false`. The 47 variables below are already
-created, marked secret, and set to the placeholder `__REPLACE_ME__`; leave the
-readiness flag false until all placeholders have been replaced.
-
-In Azure DevOps, open **Pipelines > Library > FoodPort-Dev-Portal-Secrets**.
-Edit each existing variable using the exact name in the first column and enter
-the current value of the corresponding Key Vault secret in the second column.
-Keep every value marked secret using the lock icon. If you cannot read a Key
-Vault value, ask an authorized secret owner to enter it; do not put secret
-values in source control, pipeline logs, or chat.
-
-| Variable name | Existing Key Vault secret |
-|---|---|
-| `foodport_django_secret_key` | `secret-key` |
-| `foodport_django_secret_key_base` | `secret-key-base` |
-| `REDMINE_DB_PASSWORD` | `redmine-database-password` |
-| `AZURE_ACCOUNT_NAME` | `azure-account-name` |
-| `AZURE_ACCOUNT_KEY` | `azure-account-key` |
-| `BATCH_ACCOUNT_NAME` | `batch-account-name` |
-| `BATCH_ACCOUNT_URL` | `batch-account-url` |
-| `BATCH_ACCOUNT_KEY` | `batch-account-key` |
-| `BATCH_ACCOUNT_SUBNET` | `batch-account-subnet` |
-| `VM_IMAGE` | `vm-image` |
-| `COWBAT_NODE_AGENT_SKU` | `cowbat-node-agent-sku` |
-| `AMPLISEQ_IMAGE` | `ampliseq-image` |
-| `AMPLISEQ_NODE_AGENT_SKU` | `ampliseq-node-agent-sku` |
-| `COWSNPHR_IMAGE` | `cowsnphr-image` |
-| `COWSNPHR_NODE_AGENT_SKU` | `cowsnphr-node-agent-sku` |
-| `AD_APP_ID` | `ad-app-id` |
-| `AD_APP_SECRET_ID` | `ad-app-secret-id` |
-| `AD_APP_SECRET` | `ad-app-secret` |
-| `ENTRA_ID_CLIENT_ID` | `entra-id-client-id` |
-| `ENTRA_ID_CLIENT_SECRET` | `entra-id-client-secret` |
-| `ENTRA_TENANT_ID` | `entra-id-tenant-id` |
-| `REDMINE_DEFAULT_FROM` | `redmine-default-from` |
-| `EMAIL_HOST_USER` | `email-host-user` |
-| `EMAIL_HOST_PASSWORD` | `email-host-password` |
-| `EMAIL_RELAY_SECRET` | `email-relay-secret` |
-| `DB_NAME` | `db-name` |
-| `DB_USER` | `db-user` |
-| `DB_PASS` | `db-pass` |
-| `DB_SERVICE` | `db-service` |
-| `DB_PORT` | `db-port` |
-| `DJANGO_EMAIL_BACKEND` | `django-email-backend` |
-| `SENTRY_DSN` | `sentry-dsn` |
-| `ENVIRONMENT` | `environment` |
-| `CONNECTION_STRING` | `connection-string` |
-| `SITE_URL` | `site-url` |
-| `DJANGO_SERVER_NAME` | `django-server-name` |
-| `REDMINE_SERVER_NAME` | `redmine-server-name` |
-| `API_KEY` | `api-key` |
-| `DEV_API_KEY` | `dev-api-key` |
-| `MARIA_DB_ROOT_PASSWORD` | `maria-db-root-password` |
-| `MYSQL_PASSWORD` | `mysql-password` |
-| `SUBSCRIPTION_ID` | `subscription-id` |
-| `TENANT_ID` | `tenant-id` |
-| `CLIENT_ID` | `client-id` |
-| `CLIENT_SECRET` | `client-secret` |
-| `RESOURCE_GROUP_NAME` | `resource-group-name` |
-| `STORAGE_ACCOUNT_NAME` | `storage-account-name` |
-
-The pipeline maps these two variable-group names to its
-`FOODPORT_DJANGO_SECRET_KEY` and `FOODPORT_DJANGO_SECRET_KEY_BASE` task
-variables, then writes them as `SECRET_KEY` and `SECRET_KEY_BASE` in the
-generated environment file.
-
-After adding all 47 values, set the existing non-secret
-`FOODPORT_SECRET_VARIABLES_READY` variable to `true`. Under the variable group's
-**Pipeline permissions**, authorize only `FoodPort-dev-VM`; do not enable access
-for all pipelines. The pipeline stages the files with restrictive permissions,
-transfers them over SSH, and removes the temporary remote copy after deployment.
-
-### Self-hosted agent support
-
-The deploy pipelines can run on a self-hosted Azure DevOps agent instead of a hosted Microsoft agent.
-This applies to both the dedicated end-to-end deploy pipelines and the direct app update pipeline.
-Use the pipeline parameters:
-
-```bash
---parameters useHostedAgent=false selfHostedPool="<your-pool-name>"
-```
-
-The new dedicated pipelines also expect `sshPublicKey` to be provided as a pipeline variable.
-
-This is useful when the portal VM is on a private network and a hosted Azure DevOps agent cannot SSH to it.
-
-#### What is involved in the self-hosted agent setup
-
-1. Create a small Azure VM in the same VNet or peered network as the portal VM.
-2. Install the Azure Pipelines agent software on that VM.
-3. Register the VM with an Azure DevOps agent pool, e.g. `my-self-hosted-pool`.
-4. Give the VM outbound internet access so it can reach Azure DevOps, but no public inbound SSH is required for the portal VM.
-5. Configure the VM to auto-shutdown when idle and start only when needed.
-
-You can create and manage the Azure VM with `az cli`, and use the VM auto-shutdown feature or a schedule to minimize cost.
-
-### Example self-hosted agent run
-
-```bash
-az pipelines run --name "<your-dedicated-pipeline-name>" --branch main \
-  --parameters useHostedAgent=false selfHostedPool="my-self-hosted-pool"
-```
-
-Then the pipeline will use the self-hosted agent pool instead of `ubuntu-latest`.
-
-### Azure VM cost control
-
-- Use a small instance size (for example, B1s/B2s)
-- Enable auto-shutdown in Azure Portal or with `az vm auto-shutdown`
-- Start the VM only when you need to run deployments
-- Stop/deallocate it when idle to avoid compute charges
-
-### Important
-
-The dedicated deploy pipelines still require `prod_ssh_key` and other secure files in the Azure DevOps library, as well as access to the portal VM via SSH.
-
-### Azure CLI setup
-
-If you have not configured Azure DevOps CLI defaults yet:
-
-```bash
-az extension add --name azure-devops
-az devops configure --defaults organization=https://dev.azure.com/CFIA-DevOps-ACIA project=FoodPort
-```
-
-If you need to disable connection verification while installing the extension:
-
-```bash
-AZURE_CLI_DISABLE_CONNECTION_VERIFICATION=1 az extension add --name azure-devops
-```
-
-### Run the dedicated deploy pipelines
-
-```bash
-az pipelines run --name "<your-dev-pipeline-name>" --branch main \
-  --parameters destroy=false deployEnvironment=dev useHostedAgent=false sshPublicKey="<public-key>" bootstrapRemoteVm=true
-```
-
-```bash
-az pipelines run --name "<your-full-infra-pipeline-name>" --branch main \
-  --parameters destroy=false deployEnvironment=dev useHostedAgent=false sshPublicKey="<public-key>" bootstrapRemoteVm=true
-```
-
-### Run the direct app update pipeline
-
-If you register `azure-pipelines.update.yml` as a separate pipeline, run:
-
-```bash
-az pipelines run --name "<your-update-pipeline-name>" --branch main
-```
-
-This is the pipeline to use when you want to push a code update to the portal VM and rebuild the compose stack.
-
-### Pipeline file locations
-
-- Dev VM deploy pipeline: `olc_genomics_portal/azure-pipelines-dev.yml`
-- Full infra deploy pipeline: `olc_genomics_portal/azure-pipelines-full-infra.yml`
-- Direct app update pipeline: `olc_genomics_portal/azure-pipelines.update.yml`
-- Legacy dispatcher pipeline: `olc_genomics_portal/azure-pipelines.yml` (deprecated)
+See the [testing guide](docs/testing.md) for database lifecycle, Selenium
+browser tests, CI checks, and test limitations.
+
+## Continuous integration and deployment
+
+The **Foodport-CI** Azure Pipeline runs on pushes and pull requests for `main`,
+`dev`, and `foodport`. It checks dependency locks, Django tests, translations,
+critical Flake8 errors, browser/static assets, and deployment images. Tests use
+isolated services and do not submit jobs to production Azure resources.
+
+`azure-pipelines-update.yml` updates the production VM from `origin/main`.
+`azure-pipelines-dev.yml` and `azure-pipelines-full-infra.yml` provision and
+deploy development infrastructure. The production update pipeline uses the
+VM's existing `env` file; it does not provision secrets from the Dev variable
+group. See the [deployment guide](docs/deployment.md) for details.
+
+## Data provisioning
+
+Sequence datasets and source metadata are provisioned separately from this
+repository. Contact the portal maintainers for the procedure applicable to
+your deployment.

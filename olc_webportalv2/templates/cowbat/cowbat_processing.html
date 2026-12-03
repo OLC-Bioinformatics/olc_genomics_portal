@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {#Head container#}
 {% load static %}
-{% load bootstrap %}
 {% load i18n widget_tweaks %}
 {% block content %}
 
@@ -11,22 +10,21 @@
 </div>
 {% endif %}
 
-<p style="text-align: right"> <a href="{% url 'cowbat:assembly_home' %}">{%trans "Assembly Home"%}</a></p>
 <br>
 
 <h2>{%trans "COWBAT Status for"%} {{ sequencing_run.run_name }}</h2>
 <br>
 {% if sequencing_run.status == 'Unprocessed' %}
-    <button class="btn btn-primary btn-block" disabled>{%trans "Unprocessed"%}</button>
+    <button class="btn btn-primary w-100" disabled>{%trans "Unprocessed"%}</button>
 
 {% elif sequencing_run.status == 'Error' %}
-    <button class="btn btn-danger btn-block" disabled>{%trans "Error"%}</button>
+    <button class="btn btn-danger w-100" disabled>{%trans "Error"%}</button>
     <br>
     <h5>{%trans "Last processed step:"%} {{sequencing_run.progress}}</h5>
     <p>{%trans "Return to"%} <a href="{% url 'cowbat:assembly_home' %}">{%trans "Assembly Home"%}</a> </p>
 
 {% elif sequencing_run.status == 'UploadError' %}
-  <button class="btn btn-warning btn-block" disabled>{%trans "Upload Error"%}</button>
+  <button class="btn btn-warning w-100" disabled>{%trans "Upload Error"%}</button>
   <br>
   <p>{% blocktrans %} It looks like one or more of your files did not upload successfully. Click the button below to retry upload of
   your sequence data. You'll only have to upload files that did not successfully upload. {%endblocktrans%}</p>
@@ -38,7 +36,7 @@
   </div>
 
 {% elif sequencing_run.status == 'Processing' %}
-  <button class="btn btn-info btn-block progress-bar-striped progress-bar-animated" disabled>{%trans "Processing"%}</button>
+  <button class="btn btn-info w-100 progress-bar-striped progress-bar-animated" disabled>{%trans "Processing"%}</button>
   <br><br>
   <div style="text-align: center">
       <h4>{%trans "Run Progress"%}</h4>
@@ -56,7 +54,10 @@
   <!--Email Block-->
   {% if request.user.email in sequencing_run.emails_array %}
     <p>{%trans "Your email is already on the list to be notified."%} </p>
-    {%trans "Would you like to add another email?"%} <input type='checkbox' id='cbx' onclick="cbxCheck()">
+    <label class="form-check">
+      <input class="form-check-input" type="checkbox" id="cbx" onclick="cbxCheck()">
+      <span class="form-check-label">{% trans "Would you like to add another email?" %}</span>
+    </label>
     {% else %}
     <p>{%trans "Would you like an email upon completion?"%}</p>
     {% endif %}
@@ -71,23 +72,19 @@
     </form>
 
     <script>
-      var checkbox = document.getElementById('cbx').checked;
-      var form = document.getElementById('addEmail');
-      if (checkbox != true){
-        form.style.visibility ="hidden";}
-      else {
-          form.style.visibility ="visible";}
+      var checkboxElement = document.getElementById('cbx');
+      var emailForm = document.getElementById('addEmail');
+      if (checkboxElement && emailForm) {
+        emailForm.style.visibility = checkboxElement.checked ? "visible" : "hidden";
+      }
       function cbxCheck(){
-        var checkbox = document.getElementById('cbx').checked;
-        var form = document.getElementById('addEmail');
-        if (checkbox == true){
-          form.style.visibility ="visible";}
-        else{
-          form.style.visibility ="hidden";} 
-          }
+        if (checkboxElement && emailForm) {
+          emailForm.style.visibility = checkboxElement.checked ? "visible" : "hidden";
+        }
+      }
     </script>
     
-  <button type="button" class="btn btn-secondary" data-toggle="collapse" data-target="#emails-button"><i class="far fa-envelope"></i> {% trans "Email Recipients"%}</button>
+  <button type="button" class="btn btn-secondary" data-bs-toggle="collapse" data-bs-target="#emails-button"><i class="far fa-envelope"></i> {% trans "Email Recipients"%}</button>
   <div id="emails-button" class="collapse">
     <br>
     {% if geneseekr_request.emails_array|length == 0 %}
@@ -101,7 +98,7 @@
   <!--End Email Block--> 
 
 {% elif sequencing_run.status == 'Complete' %}
-  <button class="btn btn-success btn-block" disabled>{%trans "Complete"%} <i class="fas fa-check-circle"></i></button>
+  <button class="btn btn-success w-100" disabled>{%trans "Complete"%} <i class="fas fa-check-circle"></i></button>
   <br>
   <div style="text-align: center">
     <h4>{%trans "Run Progress"%}</h4>

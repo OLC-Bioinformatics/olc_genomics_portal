@@ -1,197 +1,178 @@
-"""
-Methods for FileZone app
-"""
+"""Storage utilities and blob search logic for FileZone."""
 
-from azure.storage.blob import BlockBlobService, ContentSettings
 import base64
 import binascii
-import datetime
 import hashlib
-import io
 import os
 import pathlib
 import re
+import tempfile
+from datetime import datetime
+from typing import Dict, List
 
-# Azure imports
-from azure.storage.blob import BlobPermissions
-try:
-    from azure.storage.blob import BlobServiceClient as BlockBlobService
-except ImportError:
-    from azure.storage.blob import BlockBlobService
-from azure.storage.blob import ContentSettings
-
-# To access azure credentials
-from django.conf import settings
+from olc_webportalv2.common.storage_client import get_storage_client
 
 
 def human_bytes(byte_count: float) -> str:
-    """
-    Convert a byte count into a human-readable format with appropriate
-    unit (B, KB, MB, GB, TB).
+    """Convert a byte count to a human-readable unit.
 
-    :param byte_count: The number of bytes as a float.
-    :return: A string representing the byte count in a human-friendly format.
+    Args:
+        byte_count: Number of bytes.
+
+    Returns:
+        The size formatted in bytes, KB, MB, GB, or TB.
+
     """
     # Suffixes for units
     suffixes = ['B', 'KB', 'MB', 'GB', 'TB']
     index = 0  # Index to track the current unit
-    
+
     # Loop to convert byte_count to a higher unit if applicable
     while byte_count >= 1024 and index < len(suffixes) - 1:
         byte_count /= 1024.0  # Convert to the next higher unit
         index += 1  # Move to the next unit
-    
+
     # Return formatted string with two decimal places and unit suffix
-    return "{value:.2f} {suffix}".format(
-        value=byte_count, suffix=suffixes[index]
-    )
+    return f'{byte_count:.2f} {suffixes[index]}'
+
+
+def format_blob_date(last_modified: str | None) -> str:
+    """Format an ISO-8601 Storage timestamp for FileZone display."""
+    if not last_modified:
+        return ''
+    return datetime.fromisoformat(last_modified).strftime('%Y/%m/%d, %H:%M:%S')
 
 
 def generate_sas(blob_name, container_name):
+    """Create a week-long download URL for a blob.
+
+    Args:
+        blob_name: Object path to make downloadable.
+        container_name: Storage container holding the object.
+
+    Returns:
+        A temporary download URL.
+
     """
-    Create a SAS URL for a supplied blob
-    """
-    blob_client = BlockBlobService(
-        account_name=settings.AZURE_ACCOUNT_NAME,
-        account_key=settings.AZURE_ACCOUNT_KEY
-    )
-    sas_url = generate_download_link(
-        blob_client=blob_client,
+    return generate_download_link(
+        blob_client=get_storage_client(),
         container_name=container_name,
         blob_name=blob_name,
-        expiry=730
+        expiry=7,
     )
-    return sas_url
 
 
-def generate_download_link(blob_client, container_name, blob_name, expiry=8):
+def generate_download_link(blob_client, container_name, blob_name, expiry=7):
+    """Generate an attachment URL for a blob.
+
+    Args:
+        blob_client: Provider-neutral storage client.
+        container_name: Container holding the blob.
+        blob_name: Object path to make downloadable.
+        expiry: Number of days the link remains valid.
+
+    Returns:
+        A temporary download URL.
+
     """
-    Generate a download link with Content-Disposition for the blob, good for
-    up to expiry days.
-    :param blob_client: Instance of azure.storage.blob.BlockBlobService
-    :param container_name: Name of the container.
-    :param blob_name: Name of the blob to create a link for.
-    :param expiry: Number of days the link should be valid for.
-    :return: String of a link that allows people to download the blob.
-    """
-    # Generate SAS token with 'read' permission and Content-Disposition for
-    # the blob
-    sas_token = blob_client.generate_blob_shared_access_signature(
-        container_name=container_name,
-        blob_name=blob_name,
-        permission=BlobPermissions.READ,
-        expiry=datetime.datetime.utcnow() + datetime.timedelta(days=expiry),
-        content_disposition='attachment; filename="{0}"'.format(
-            blob_name.split('/')[-1]
-        )
+    filename = blob_name.split('/')[-1]
+    return blob_client.create_transfer_url(
+        container_name,
+        'read',
+        name=blob_name,
+        expires_in_seconds=expiry * 24 * 60 * 60,
+        content_disposition=f'attachment; filename="{filename}"',
     )
-
-    # Construct the SAS URL with the SAS token
-    sas_url = blob_client.make_blob_url(
-        container_name=container_name,
-        blob_name=blob_name,
-        sas_token=sas_token
-    )
-
-    return sas_url
 
 
 def copy_blobs(
-        blob_metadata_list: list,
-        destination_container: str):
+    blob_metadata_list: List[Dict[str, str]],
+    destination_container: str,
+) -> None:
+    """Copy objects to a destination container.
+
+    Args:
+        blob_metadata_list: Source container and object path for each blob.
+        destination_container: Container receiving the copies.
+
     """
-    Copy blobs from one or more containers into a destination container
-    :param list blob_metadata_list: List metadata for blobs to be copied
-    :param str destination container: Name of the container into which the
-    blobs are to be copied
-    """
-    blob_service = BlockBlobService(
-        account_key=settings.AZURE_ACCOUNT_KEY,
-        account_name=settings.AZURE_ACCOUNT_NAME
-    )
-    blob_service.create_container(container_name=destination_container)
+    blob_service = get_storage_client()
+    blob_service.ensure_container(destination_container)
     for blob_metadata_dict in blob_metadata_list:
-        blob_service.copy_blob(
+        blob_service.copy_object(
+            blob_metadata_dict['container_name'],
+            blob_metadata_dict['blob_name'],
             destination_container,
-            blob_metadata_dict["blob_name"],
-            blob_metadata_dict["blob_download_link"]
+            blob_metadata_dict['blob_name'],
         )
 
 
 def calculate_checksum(item):
+    """Calculate a base64-encoded MD5 checksum for an uploaded file.
+
+    Args:
+        item: Uploaded file-like object supporting read and seek.
+
+    Returns:
+        Base64-encoded MD5 digest.
+
     """
-    Calculate an Azure-style checksum for an uploaded file
-    :param request.FILES.get item: Current uploaded file
-    """
-    # Create a hashlib MD5 object to read in the file contents
     md5 = hashlib.md5()
-    # Use readlines() to load the file contents
-    contents = item.readlines()
-    # Iterate over the contents, and update the hashlib object
-    for line in contents:
-        md5.update(line)
-    # Use ContentSettings to set the MD5 checksum for the file
-    blob_headers = ContentSettings(
-        content_md5=base64.b64encode(md5.digest()).decode()
-    )
-    # Reset the file position to the start
+    for chunk in iter(lambda: item.read(1024 * 1024), b''):
+        md5.update(chunk)
     item.seek(0)
-    return blob_headers
+    return base64.b64encode(md5.digest()).decode()
 
 
 class FileLocate:
-    """
-    Locate files in blob storage with an optional container regex and a
-    file regex
-    """
+    """Locate blobs by container and object-name patterns."""
 
     def main(self):
-        """
-        Run the container (optional) and file locating methods
+        """Find matching blobs and return page and AJAX data.
+
+        Returns:
+            A tuple of per-container file data and DataTables rows.
+
         """
         blob_client = FileLocate.create_blob_client()
         container_list = FileLocate.locate_container(
             blob_client=blob_client,
             expressions=self.container_regex,
             negative_expressions=self.container_exclude_regex,
-            debug=self.debug
+            debug=self.debug,
         )
         file_dict, ajax_dict = FileLocate.locate_file(
             blob_client=blob_client,
             containers=container_list,
             expressions=self.file_regex,
             negative_expressions=self.file_exclude_regex,
-            debug=self.debug
+            debug=self.debug,
         )
         return file_dict, ajax_dict
 
     @staticmethod
     def create_blob_client():
-        """
-        Create the blob client necessary for the file locating functionality
-        """
-        blob_client = BlockBlobService(
-            account_name=settings.AZURE_ACCOUNT_NAME,
-            account_key=settings.AZURE_ACCOUNT_KEY
-        )
-        return blob_client
+        """Return the shared provider-neutral storage client."""
+        return get_storage_client()
 
     @staticmethod
     def locate_container(
-            blob_client: BlockBlobService,
-            expressions: list,
-            negative_expressions: list,
-            debug: bool):
-        """
-        Locate containers matching the supplied regex
-        :param BlockBlobService blob_client: BlockBlobService client for blob
-            manipulations
-        :param list expressions: List of the regexes to use to search for
-            containers
-        :param list negative_expressions: List of regexes to use to filter
-            returned containers
-        :return list containers/container_matches: List of
-            BlockBlobService.list_containers() relevant for this search
+        blob_client,
+        expressions: List[str],
+        negative_expressions: List[str],
+        debug: bool,
+    ):
+        """Return containers matching the supplied patterns.
+
+        Args:
+            blob_client: Provider-neutral storage client.
+            expressions: Patterns used to select containers.
+            negative_expressions: Terms that exclude matching containers.
+            debug: Whether to print search details.
+
+        Returns:
+            Matching storage container records.
+
         """
         # Get a list of all the containers
         containers = blob_client.list_containers()
@@ -206,20 +187,18 @@ class FileLocate:
 
         # Iterate over the list of regexes
         for expression in expressions:
-
             # Filter the containers with the current regex
             for container in containers:
                 # Reject if the match contains any of the exclusion terms
                 if negative_expressions != ['']:
                     if any(
-                        negative_expression in container.name for
-                            negative_expression in negative_expressions):
+                        negative_expression in container.name
+                        for negative_expression in negative_expressions
+                    ):
                         if debug:
                             print(
-                                'Container {container_name} matched one of '
-                                'the exclusion terms'.format(
-                                    container_name=container.name
-                                )
+                                f'Container {container.name} matched one of '
+                                'the exclusion terms'
                             )
                         continue
                 # If the expression contains non-alphanumeric characters
@@ -234,11 +213,7 @@ class FileLocate:
                     regex_expression = re.sub(r'(?<!\.)\*', '.*', expression)
                     # Use re.fullmatch to determine if the expression matches
                     # the container name
-                    if re.fullmatch(
-                            r'{regex_expression}$'.format(
-                                regex_expression=regex_expression
-                            ),
-                            container.name):
+                    if re.fullmatch(rf'{regex_expression}$', container.name):
                         # Update the match boolean and append the container to
                         # the list of matches
                         container_matches.append(container)
@@ -257,20 +232,24 @@ class FileLocate:
 
     @staticmethod
     def locate_file(
-            blob_client: BlockBlobService,
-            containers: list,
-            expressions: list,
-            negative_expressions: list,
-            debug: bool):
-        """
-        Locate files in containers in blob storage with a supplied expression
-        :param BlockBlobService blob_client: BlockBlobService client for blob
-            manipulations
-        :param list containers: List of BlockBlobService.list_containers()
-        :param list expressions: List of regexes to use to search for files
-        :param list negative_expressions: List of regexes to use to filter
-            returned files
-        :return dict files: Dictionary of expression: container_name: blob_name
+        blob_client,
+        containers: list,
+        expressions: List[str],
+        negative_expressions: List[str],
+        debug: bool,
+    ):
+        """Find matching blobs and build the page and AJAX results.
+
+        Args:
+            blob_client: Provider-neutral storage client.
+            containers: Storage containers to search.
+            expressions: Patterns used to select object paths.
+            negative_expressions: Terms that exclude matching object paths.
+            debug: Whether to print search details.
+
+        Returns:
+            A tuple containing per-container file data and DataTables rows.
+
         """
         # Initialise a dictionary to store the matches
         files = {}
@@ -282,7 +261,7 @@ class FileLocate:
         # List all the files in each of the containers that match the provided
         # expression
         for container in containers:
-            blobs = blob_client.list_blobs(container_name=container.name)
+            blobs = blob_client.list_objects(container.name)
             # Iterate through all the files in the container
             for blob_file in blobs:
                 # Store the file name and path in a variable
@@ -320,8 +299,9 @@ class FileLocate:
                         for i, component in enumerate(components):
                             # Check for nested files/folders
                             if len(expression_components) > 1:
-                                while len(expression_components) < \
-                                        len(components):
+                                while len(expression_components) < len(
+                                    components
+                                ):
                                     expression_components.insert(-1, '*')
                                 # Reset the number of matches required to the
                                 # new length of the
@@ -330,16 +310,15 @@ class FileLocate:
                                 # Use re.sub to convert * to .* to be
                                 # consistent with regex rules
                                 regex_expression = re.sub(
-                                    r'(?<!\.)\*', '.*',
-                                    expression_components[i]
+                                    r'(?<!\.)\*',
+                                    '.*',
+                                    expression_components[i],
                                 )
                                 # If the components match, increment the
                                 # number of matches
                                 if re.fullmatch(
-                                        r'{regex_expression}$'.format(
-                                            regex_expression=regex_expression
-                                        ),
-                                        component):
+                                    rf'{regex_expression}$', component
+                                ):
                                     # Set the match to the current component
                                     # to true
                                     component_matches[component] = True
@@ -352,10 +331,8 @@ class FileLocate:
                                 # If the component matches, set the match
                                 # boolean to True
                                 if re.fullmatch(
-                                        r'{regex_expression}$'.format(
-                                            regex_expression=regex_expression
-                                        ),
-                                        component):
+                                    rf'{regex_expression}$', component
+                                ):
                                     match = True
                         # Check to see if the number of matches observed in a
                         # multi-component expression is the number matches
@@ -375,63 +352,45 @@ class FileLocate:
                     # Reject if the match contains any of the exclusion terms
                     if negative_expressions != ['']:
                         if any(
-                            negative_expression in filename for
-                                negative_expression in negative_expressions):
+                            negative_expression in filename
+                            for negative_expression in negative_expressions
+                        ):
                             if debug:
                                 print(
-                                    'File {container_name} / {filename} '
+                                    f'File {container.name} / {filename} '
                                     'matched one of the '
-                                    'exclusion terms'.format(
-                                        container_name=container.name,
-                                        filename=filename
-                                    ))
+                                    'exclusion terms'
+                                )
                             continue
                     # Add the match to the dictionary
                     if container.name not in files:
                         files[container.name] = []
-                    blob_size = human_bytes(
-                        byte_count=blob_file.properties.content_length
-                    )
+                    blob_size = human_bytes(byte_count=blob_file.size or 0)
                     sas_url = generate_sas(
-                        blob_name=blob_file.name,
-                        container_name=container.name
+                        blob_name=blob_file.name, container_name=container.name
                     )
-                    blob_date = blob_file.properties.last_modified.strftime(
-                        "%Y/%m/%d, %H:%M:%S"
-                    )
+                    blob_date = format_blob_date(blob_file.last_modified)
                     # Extract the MD5 information
                     try:
-                        # The MD5 checksum on files (smaller than 100MB?) is
-                        # stored in the
-                        # .properties.content_settings.content_md5 attribute.
-                        # It must be converted to a standard hex digest to be
-                        # compatible with normal md5sum calculations
                         blob_md5 = binascii.hexlify(
-                            bytearray(
-                                base64.b64decode(
-                                    blob_file.properties.content_settings
-                                    .content_md5
-                                )
-                            )
+                            bytearray(base64.b64decode(blob_file.content_md5))
                         ).decode()
-                    # If the file is too large, stream it locally, calculate
-                    # the Azure-style MD5 checksum, and update the blob
-                    # properties with it. A md5sum-style hex digest is returned
-                    except TypeError:
+                    except (TypeError, AttributeError):
                         blob_md5 = FileLocate.calculate_md5(
                             blob_client=blob_client,
                             blob_file=blob_file,
-                            container_name=container.container_name
+                            container_name=container.name,
                         )
                     # Update the dictionaries with the metadata
                     files[container.name].append(
                         {
                             'pk': count,
+                            'container_name': container.name,
                             'blob_name': filename,
                             'blob_size': blob_size,
                             'blob_date': blob_date,
                             'blob_download_link': sas_url,
-                            'blob_md5': blob_md5
+                            'blob_md5': blob_md5,
                         }
                     )
                     ajax['data'].append(
@@ -442,7 +401,7 @@ class FileLocate:
                             'blob_size': blob_size,
                             'blob_date': blob_date,
                             'blob_download_link': sas_url,
-                            'blob_md5': blob_md5
+                            'blob_md5': blob_md5,
                         }
                     )
                     count += 1
@@ -459,51 +418,55 @@ class FileLocate:
 
     @staticmethod
     def calculate_md5(
-            blob_client: BlockBlobService,
-            blob_file,
-            container_name: str) -> str:
-        """
-        Manually calculate the MD5 checksum of a large blob in a
-            memory-efficient manner.
-        :param blob_client: BlockBlobService client for blob manipulations
-        :param blob_file: Blob from generator
-        :param container_name: Name of container holding blob of interest
-        :return: MD5 hex digest of blob
+        blob_client,
+        blob_file,
+        container_name: str,
+    ) -> str:
+        """Calculate a blob's MD5 digest without loading it into memory.
+
+        Args:
+            blob_client: Provider-neutral storage client.
+            blob_file: Storage object metadata containing its name.
+            container_name: Container holding the blob.
+
+        Returns:
+            The blob's MD5 digest as a hexadecimal string.
+
         """
         md5 = hashlib.md5()
-        chunk_size = 4096  # Define the chunk size
-
-        # Create a stream to download the blob content
-        stream = io.BytesIO()
-        blob_client.get_blob_to_stream(container_name, blob_file.name, stream)
-        stream.seek(0)  # Reset the stream position to the beginning
-
-        # Read the blob content in chunks and update the MD5 hash
-        while True:
-            chunk = stream.read(chunk_size)
-            if not chunk:
-                break
-            md5.update(chunk)
-
-        # Convert MD5 digest to base64 to set as blob property (if needed).
-        blob_md5_base64 = base64.b64encode(md5.digest()).decode()
-        # Hexadecimal MD5 digest.
-        hex_md5 = md5.hexdigest()
-
-        # Set the blob properties with the new MD5 if necessary.
-        # Note: Only do this if you need to update the blob's properties.
-        blob_headers = ContentSettings(content_md5=blob_md5_base64)
-        blob_client.set_blob_properties(
-            container_name=container_name,
-            blob_name=blob_file.name,
-            content_settings=blob_headers
-        )
-
-        return hex_md5
+        with tempfile.TemporaryDirectory(prefix='filezone-md5-') as temp_dir:
+            local_path = os.path.join(temp_dir, 'blob')
+            blob_client.download_file(
+                container_name,
+                blob_file.name,
+                local_path,
+            )
+            with open(local_path, 'rb') as blob_stream:
+                for chunk in iter(
+                    lambda: blob_stream.read(1024 * 1024),
+                    b'',
+                ):
+                    md5.update(chunk)
+        return md5.hexdigest()
 
     def __init__(
-            self, container_regex, container_exclude_regex, file_regex,
-            file_exclude_regex, debug=False) -> None:
+        self,
+        container_regex: List[str],
+        container_exclude_regex: List[str],
+        file_regex: List[str],
+        file_exclude_regex: List[str],
+        debug: bool = False,
+    ) -> None:
+        """Store the patterns used for a blob search.
+
+        Args:
+            container_regex: Patterns selecting storage containers.
+            container_exclude_regex: Terms excluding containers.
+            file_regex: Patterns selecting object paths.
+            file_exclude_regex: Terms excluding object paths.
+            debug: Whether to print search details.
+
+        """
         self.container_regex = container_regex
         self.container_exclude_regex = container_exclude_regex
         self.file_regex = file_regex
@@ -519,9 +482,9 @@ if __name__ == '__main__':
             '2017-SEQ-0393*',
             'Best*/2018-CAL*.fasta',
             'InterOp/Cont*',
-            '2018-CAL*.gz'
+            '2018-CAL*.gz',
         ],
         file_exclude_regex=[],
-        debug=True
+        debug=True,
     )
     file_dictionary = file_obj.main()

@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 {% load static %}
-{% load bootstrap %}
 {% load i18n widget_tweaks %}
 {% load crispy_forms_tags %}
 
@@ -17,7 +16,6 @@
 
 
 
-<p style="text-align: right"> <a href="{% url 'ampliseq:ampliseq' %}">{% trans "AmpliSeq Home" %}</a></p>
 <br>
 <h2>{% trans "Provide arguments for AmpliSeq 16S rRNA analyses" %}</h2>
 <br>
@@ -73,7 +71,7 @@
 <br>
 {% comment %} Only allow the user to refresh the containers if the files are already in blob storage {% endcomment %}
 {% if not upload %}
-<a href='{% url 'ampliseq:refresh' %}'><button class="btn btn-secondary btn"> Refresh Containers</button></a>
+<a href='{% url 'ampliseq:refresh' %}'><button class="btn btn-secondary btn">{% trans "Refresh Containers" %}</button></a>
 {% endif %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/basic.css' %}"/>
 

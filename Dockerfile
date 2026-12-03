@@ -1,41 +1,84 @@
 # filepath: /home/cfiaadmin/FoodPort/olc_genomics_portal/Dockerfile
-FROM ubuntu:16.04
+# syntax=docker/dockerfile:1
+FROM ubuntu:26.04 AS runtime-base
 
-COPY GoC-GdC-Root-A.crt /usr/local/share/ca-certificates/GoC-GdC-Root-A.crt
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        python3 \
+        postgresql-client \
+        ncbi-blast+ \
+        libpango-1.0-0 \
+        libpangoft2-1.0-0 \
+        libharfbuzz0b \
+        libharfbuzz-subset0 \
+        fonts-dejavu-core && \
+    rm -rf /var/lib/apt/lists/*
 
-# Initialize
-RUN mkdir -p /data/web
-WORKDIR /data/web
+RUN --mount=type=bind,source=.,target=/build-context,ro \
+    if [ -f /build-context/GoC-GdC-Root-A.crt ]; then \
+        cp /build-context/GoC-GdC-Root-A.crt \
+            /usr/local/share/ca-certificates/GoC-GdC-Root-A.crt && \
+        update-ca-certificates; \
+    fi
 
-# Setup
-RUN apt-get update --fix-missing && \
-    apt-get install -y --no-install-recommends ca-certificates && \
-    update-ca-certificates && \
-    apt-get clean && \
-    apt-get autoclean && \
-    apt-get install -y python3 python3-dev postgresql-client postgresql-server-dev-all gettext ncbi-blast+ xvfb
-RUN apt-get install -y python3-pip python3-cffi libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf2.0-0 libffi-dev shared-mime-info docker.io
-
-ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+ENV PATH="/venv/bin:$PATH" \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     PIP_CERT=/etc/ssl/certs/ca-certificates.crt
 
+WORKDIR /data/web
+
+FROM runtime-base AS builder
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        build-essential \
+        libpq-dev \
+        python3-dev \
+        python3-venv && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv /venv
+
 COPY requirements/base.txt /data/web/
-COPY pip.conf /etc/pip.conf
-RUN pip3 install --upgrade "pip < 21.0"
-RUN pip3 install -r base.txt --ignore-installed
-# Get weasyprint to work
-RUN pip3 install weasyprint
-RUN pip3 install --no-cache-dir --force-reinstall cffi
-RUN pip3 install --no-cache-dir cairocffi
 
-RUN apt-get update
-RUN apt-get install -y samtools firefox xvfb
+RUN python -m pip install --upgrade pip && \
+    python -m pip install --require-hashes --no-cache-dir -r /data/web/base.txt
 
-# Need this for GeneSeekr to work.
-ENV LC_ALL=C.UTF-8
-ENV LANG=C.UTF-8
+FROM builder AS test
 
-# Prepare
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends gettext && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY requirements/test.txt /data/web/requirements/test.txt
+
+RUN python -m pip install --require-hashes --no-cache-dir -r /data/web/requirements/test.txt
+
 COPY . /data/web/
+
+FROM runtime-base AS production
+
+COPY --from=builder /venv /venv
+COPY . /data/web/
+RUN find /data/web -type d -exec chmod a+rx {} +
+
+ENV HOME=/tmp \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN groupadd --system --gid 10001 foodport && \
+    useradd --uid 10001 --gid foodport \
+        --create-home --home-dir /home/foodport \
+        --shell /usr/sbin/nologin foodport && \
+    mkdir -p \
+        /data/web/staticfiles \
+        /data/web/olc_webportalv2/media \
+        /sequences && \
+    chown -R foodport:foodport \
+        /data/web/staticfiles \
+        /data/web/olc_webportalv2/media \
+        /sequences
+
+USER foodport:foodport

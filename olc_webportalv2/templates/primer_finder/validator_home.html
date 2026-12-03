@@ -1,30 +1,30 @@
 {% extends "base.html" %}
 {% load static %}
-{% load bootstrap %}
 {% load widget_tweaks %}
 {% load i18n %}
 {% block content %}
 
-<p style="text-align: right"> <a href="{% url 'primer_finder:primer_home' %}">{% trans "PrimerFinder Home" %}</a></p>
-<br>
-
-<a href="{% url 'primer_finder:primer_validator_request' %}" class="btn btn-primary btn-block" role="button"
-   aria-pressed="true"><i class="fas fa-plus"></i>
-    <strong> {% trans "Create A PrimerValidator Experiment" %}</strong>
-</a>
-
-<br>
-<h3>PrimerValidator</h3>
-<br>
-
+<section class="portal-page">
+<header class="portal-page-header">
+    <h1 class="portal-page-title">{% trans "PrimerValidator" %}</h1>
+</header>
+<div class="portal-page-actions">
+    <a href="{% url 'primer_finder:primer_validator_request' %}" class="btn btn-primary" role="button"
+       aria-pressed="true"><i class="fas fa-plus" aria-hidden="true"></i>
+        <strong>{% trans "Create A PrimerValidator Experiment" %}</strong>
+    </a>
+</div>
+<div class="portal-table-wrap">
 <table id="primer_validator-request-table" class="table table-hover">
     <thead>
     <tr style="text-align:center">
-        <th>{% trans "Project Name" %}</th>
-        <th>{% trans "Status" %}</th>
-        <th>{% trans "Download" %}</th>
-        <th>{% trans "Request Date" %}</th>
-        <th data-orderable="false"></th>
+        <th scope="col">{% trans "Project Name" %}</th>
+        <th scope="col">{% trans "Status" %}</th>
+        <th scope="col">{% trans "Download" %}</th>
+        <th scope="col">{% trans "Request Date" %}</th>
+        <th scope="col" data-orderable="false">
+            <span class="visually-hidden">{% trans "Actions" %}</span>
+        </th>
     </tr>
     </thead>
     <tbody>
@@ -38,42 +38,42 @@
         {% if primer_validator_project.status == 'Complete' %}
         <td>
             <a href="{% url 'primer_finder:primer_validator_processing' validator_pk=primer_validator_project.pk %}"
-               class="btn btn-success btn-block" role="button"> {% trans "Complete" %}
+               class="btn btn-success w-100" role="button"> {% trans "Complete" %}
             <i class="fas fa-check-circle"></i>
             </a>
         </td>
 
         {% elif primer_validator_project.status == 'Processing' %}
         <td>
-            <button class="btn progress-bar-striped progress-bar-animated bg-info btn-block"
-                    style="color:white;" role="button"> {% trans "Processing" %}
+            <button class="btn progress-bar-striped progress-bar-animated bg-info w-100"
+                    style="color:white;" role="button" disabled> {% trans "Processing" %}
         </button>
         </td>
 
         {% elif primer_validator_project.status == 'Error' %}
         <td>
             <a href="{% url 'primer_finder:primer_validator_processing' validator_pk=primer_validator_project.pk %}"
-               class="btn btn-outline-danger btn-block" role="button"> {% trans "Error" %}
+               class="btn btn-outline-danger w-100" role="button"> {% trans "Error" %}
             </a>
         </td>
 
         {% elif primer_validator_project.status == 'Unprocessed' %}
         <td>
-            <button class="btn btn-secondary btn-block" disabled> {% trans "Unprocessed" %} </button>
+            <button class="btn btn-secondary w-100" disabled> {% trans "Unprocessed" %} </button>
         </td>
         {% endif %}
 
         {% if primer_validator_project.status == 'Complete' %}
         <td>
             <a href="{{ primer_validator_project.report_download_link }}"
-               class="btn btn-dark btn-block"  role="button">{% trans "Download" %}
+               class="btn btn-dark w-100"  role="button">{% trans "Download" %}
                 <i class="fas fa-download"></i>
             </a>
         </td>
 
         {% else %}
         <td>
-            <button class="btn btn-dark btn-block" disabled>{% trans "Not Available" %}</button>
+            <button class="btn btn-dark w-100" disabled>{% trans "Not Available" %}</button>
         </td>
         {% endif %}
 
@@ -81,18 +81,19 @@
             {{ primer_validator_project.created_at|date:"Y/m/d" }}
         </td>
 
-        {% if primer_validator_project.status != 'Processing' and 'Unprocessed' %}
-        <form id="form{{primer_validator_project.pk}}" method="post">
+        {% if primer_validator_project.status != 'Processing' %}
             <td align="center">
+                <form id="form{{primer_validator_project.pk}}" method="post">
+                    {% csrf_token %}
+                    <input type="hidden" id="delete{{primer_validator_project.pk}}" name="delete"
+                           value="{{primer_validator_project.pk}}">
                 <button
-                        class="btn btn-danger btn-block" type="submit" id="btn{{primer_validator_project.pk}}"
-                        name="delBtn" value={{primer_validator_project.pk}}>{%  trans "Delete " %}
+                        class="btn btn-danger w-100" type="submit" id="btn{{primer_validator_project.pk}}"
+                        name="delBtn" value="{{primer_validator_project.pk}}">{%  trans "Delete " %}
                     <i class="fas fa-trash-alt"></i>
                 </button>
+                </form>
             </td>
-            <input type='hidden' id="delete{{primer_validator_project.pk}}" name="delete"
-                   value={{primer_validator_project.pk}}>
-        </form>
 
         {% else %}
         <td></td>
@@ -102,16 +103,22 @@
     {% endfor %}
     </tbody>
 </table>
+</div>
+{% include "includes/pagination.html" %}
+</section>
 
-<script src="{% static 'js/jquery-3.3.1.min.js' %}"></script>
+<script src="{% static 'js/jquery-3.7.1.min.js' %}"></script>
 <script src="{% static 'js/datatables.min.js' %}"></script>
 <link rel="stylesheet" type="text/css" href="{% static '/css/datatables.min.css' %}"/>
 <script type="text/javascript">
 
     $(document).ready(function () {
         let table = $('#primer_validator-request-table').DataTable({
+            paging: false,
+            info: false,
             language : {
-                url: getLanguage()
+                url: getLanguage(),
+                search: '{% trans "Search this page:" %}'
             }
         });
         //Default order of table on page load
@@ -145,29 +152,13 @@ $(".btn-danger").click(function(e) {
         reverseButtons: true
     }).then(function(result) {
         if (result.value === true) {
-            Swal.fire({
-                title: '{% trans "Deleted!" %}',
-                text: '{% trans "Your project has been deleted." %}',
-                type: 'success',
-                showConfirmButton: false
-            }).then(function(cont) {
-                if (cont.value == null) {
-                    if (bowser.name === "Internet Explorer") { //allows for page submission IE
-                        $.ajax({
-                            type:"POST",
-                            data: {"delete":btn}}).done(function(data) {
-                                location.reload();
-                            });
-                    }else {
-                        form.submit();
-                    }
-                }
-            })
+            form.submit();
         } else {
             Swal.fire({
                 title: '{% trans "Cancelled!" %}',
                 text: '{% trans "Your project is safe." %}',
                 type: 'error',
+                timer: 1500,
                 showConfirmButton: false
             })
         }
