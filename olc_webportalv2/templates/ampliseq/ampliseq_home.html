@@ -1,17 +1,16 @@
 {% extends "base.html" %}
-{% load staticfiles %}
-{% load bootstrap %}
+{% load static %}
 {% load widget_tweaks %}
 {% load i18n %}
 {% block content %}
 
-<h2>16S rRNA Analysis Home</h2>
+<h2>{% trans "16S rRNA Analysis Home" %}</h2>
 
 <br>
 
 <div class="h-100 justify-content-center">
     <div class="container">
-        <div class="card-deck mb-3 text-center">
+        <div class="card-grid mb-3 text-center">
             <div class="row mx-auto">
                 <div class="card mb-4 box-shadow">
                     <div class="card-header">
@@ -21,7 +20,7 @@
                         <p id="article1">
                             {% trans "FASTQ files have already been uploaded to an appropriately named blob container" %}
                         </p>
-                        <a class="btn btn-primary btn-lg btn-block mt-auto"
+                        <a class="btn btn-primary btn-lg w-100 mt-auto"
                            href="{% url 'ampliseq:blob_ampliseq' %}">{% trans "Analyses from Blob" %}</a>
                     </div>
                 </div>
@@ -31,7 +30,7 @@
                     </div>
                     <div class="card-body d-flex flex-column">
                         <p id="article2">{% trans "FASTQ files will be uploaded as part of the project creation" %}</p>
-                        <a class="btn btn-primary btn-lg btn-block mt-auto"
+                        <a class="btn btn-primary btn-lg w-100 mt-auto"
                            href="{% url 'ampliseq:upload_ampliseq' %}">{% trans "Upload and Analyse FASTQ" %}</a>
                     </div>
                 </div>
@@ -44,14 +43,16 @@
 <table id="request-table" class="table table-hover">
     <thead>
     <tr style="text-align:center">
-        <th>{% trans "Project Name" %}</th>
-        <th>{% trans "Status" %}</th>
-        <th>{% trans "Results" %}</th>
-        <th>{% trans "Report" %}</th>
-        <th>{% trans "Trace" %}</th>
-        <th>{% trans "Timeline" %}</th>
-        <th>{% trans "Request Date" %}</th>
-        <th data-orderable="false"></th>
+        <th scope="col">{% trans "Project Name" %}</th>
+        <th scope="col">{% trans "Status" %}</th>
+        <th scope="col">{% trans "Results" %}</th>
+        <th scope="col">{% trans "Report" %}</th>
+        <th scope="col">{% trans "Trace" %}</th>
+        <th scope="col">{% trans "Timeline" %}</th>
+        <th scope="col">{% trans "Request Date" %}</th>
+        <th scope="col" data-orderable="false">
+            <span class="visually-hidden">{% trans "Actions" %}</span>
+        </th>
     </tr>
     </thead>
     <tbody>
@@ -65,15 +66,15 @@
         {% if project.status == 'Complete' %}
         <td>
             <a href="{% url 'ampliseq:ampliseq_processing' ampliseq_pk=project.pk %}"
-               class="btn btn-success btn-block" role="button"> {% trans "Complete" %}
+               class="btn btn-success w-100" role="button"> {% trans "Complete" %}
             <i class="fas fa-check-circle"></i>
             </a>
         </td>
 
         {% elif project.status == 'Processing' %}
         <td>
-            <a href="{% url 'ampliseq:ampliseq_processing' ampliseq_pk=project.pk %}" 
-                class="btn progress-bar-striped progress-bar-animated bg-info btn-block"
+            <a href="{% url 'ampliseq:ampliseq_processing' ampliseq_pk=project.pk %}"
+                class="btn progress-bar-striped progress-bar-animated bg-info w-100"
                     style="color:white;" role="button"> {% trans "Processing" %}
             </a>
         </td>
@@ -81,53 +82,53 @@
         {% elif project.status == 'Error' %}
         <td>
             <a href="{% url 'ampliseq:ampliseq_processing' ampliseq_pk=project.pk %}"
-               class="btn btn-outline-danger btn-block" role="button"> {% trans "Error" %}
+               class="btn btn-outline-danger w-100" role="button"> {% trans "Error" %}
             </a>
         </td>
 
         {% elif project.status == 'Unprocessed' %}
         <td>
-            <button class="btn btn-secondary btn-block" disabled> {% trans "Unprocessed" %} </button>
+            <button class="btn btn-secondary w-100" disabled> {% trans "Unprocessed" %} </button>
         </td>
         {% endif %}
 
         {% if project.status == 'Complete' %}
         <td>
             <a href="{{ project.results_download_link }}"
-               class="btn btn-dark btn-block"  role="button">{% trans "Results" %}
+               class="btn btn-dark w-100"  role="button">{% trans "Results" %}
                 <i class="fas fa-download"></i>
             </a>
         </td>
         <td>
             <a href="{{ project.execution_report_download_link }}"
-               class="btn btn-dark btn-block"  role="button">{% trans "Report" %}
+               class="btn btn-dark w-100"  role="button">{% trans "Report" %}
                 <i class="fas fa-download"></i>
             </a>
         </td>
         <td>
             <a href="{{ project.execution_trace_download_link }}"
-               class="btn btn-dark btn-block"  role="button">{% trans "Trace" %}
+               class="btn btn-dark w-100"  role="button">{% trans "Trace" %}
                 <i class="fas fa-download"></i>
             </a>
         </td>
         <td>
             <a href="{{ project.execution_timeline_download_link }}"
-               class="btn btn-dark btn-block"  role="button">{% trans "Timeline" %}
+               class="btn btn-dark w-100"  role="button">{% trans "Timeline" %}
                 <i class="fas fa-download"></i>
             </a>
         </td>
         {% else %}
         <td>
-            <button class="btn btn-dark btn-block" disabled>{% trans "Not Available" %}</button>
+            <button class="btn btn-dark w-100" disabled>{% trans "Not Available" %}</button>
         </td>
         <td>
-            <button class="btn btn-dark btn-block" disabled>{% trans "Not Available" %}</button>
+            <button class="btn btn-dark w-100" disabled>{% trans "Not Available" %}</button>
         </td>
         <td>
-            <button class="btn btn-dark btn-block" disabled>{% trans "Not Available" %}</button>
+            <button class="btn btn-dark w-100" disabled>{% trans "Not Available" %}</button>
         </td>
         <td>
-            <button class="btn btn-dark btn-block" disabled>{% trans "Not Available" %}</button>
+            <button class="btn btn-dark w-100" disabled>{% trans "Not Available" %}</button>
         </td>
         {% endif %}
 
@@ -139,7 +140,7 @@
         <form id="form{{project.pk}}" method="post">
             <td align="center">
                 <button
-                        class="btn btn-danger btn-block" type="submit" id="btn{{project.pk}}"
+                        class="btn btn-danger w-100" type="submit" id="btn{{project.pk}}"
                         name="delBtn" value={{project.pk}}>{%  trans "Delete " %}
                     <i class="fas fa-trash-alt"></i>
                 </button>
@@ -156,16 +157,20 @@
     {% endfor %}
     </tbody>
 </table>
+{% include "includes/pagination.html" %}
 
-<script src="{% static 'js/jquery-3.3.1.min.js' %}"></script>
+<script src="{% static 'js/jquery-3.7.1.min.js' %}"></script>
 <script src="{% static 'js/datatables.min.js' %}"></script>
 <link rel="stylesheet" type="text/css" href="{% static '/css/datatables.min.css' %}"/>
 <script type="text/javascript">
 
     $(document).ready(function () {
         let table = $('#request-table').DataTable({
+            paging: false,
+            info: false,
             language : {
-                url: getLanguage()
+                url: getLanguage(),
+                search: '{% trans "Search this page:" %}'
             }
         });
         //Default order of table on page load
@@ -231,7 +236,5 @@ $(".btn-danger").click(function(e) {
 
 
 {% endblock %}
-
-
 
 

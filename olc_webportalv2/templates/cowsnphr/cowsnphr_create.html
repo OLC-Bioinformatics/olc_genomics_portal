@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 {% load static %}
-{% load bootstrap %}
 {% load i18n widget_tweaks %}
 {% load crispy_forms_tags %}
 
@@ -17,7 +16,6 @@
 
 
 
-<p style="text-align: right"> <a href="{% url 'cowsnphr:cowsnphr' %}">{% trans "COWSNPhR Home" %}</a></p>
 <br>
 <h2>{% trans "Provide arguments for COWSNPhR SNV analyses" %}</h2>
 <br>
@@ -43,7 +41,7 @@
 <br>
 {% comment %} Only allow the user to refresh the containers if the files are already in blob storage {% endcomment %}
 {% if not upload %}
-<a href='{% url 'cowsnphr:refresh' %}'><button class="btn btn-secondary btn"> Refresh Containers</button></a>
+<a href='{% url 'cowsnphr:refresh' %}'><button class="btn btn-secondary btn">{% trans "Refresh Containers" %}</button></a>
 {% endif %}
 
 {% endblock %}

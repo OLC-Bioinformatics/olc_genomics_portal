@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {#Head container#}
 {% load static %}
-{% load bootstrap %}
 {% load i18n widget_tweaks %}
 {% block content %}
 
@@ -14,7 +13,7 @@
   {% endif %}
 
   {% if request.status == 'Processing' %}
-      <button class="btn btn-info btn-block progress-bar-striped progress-bar-animated" disabled>{%trans "Processing"%}</button>
+      <button class="btn btn-info w-100 progress-bar-striped progress-bar-animated" disabled>{%trans "Processing"%}</button>
       <br>
       <p>{%trans "This page will automatically refresh. Your AmpliSeq request should be complete in a few hours."%}</p>
       <p>{%trans "You don't have to remain on this page - this AmpliSeq request will be visible on"%} <a href="{% url 'ampliseq:ampliseq' %}">{%trans "AmpliSeq Home"%}</a> </p>
@@ -22,7 +21,10 @@
     <!--Email Block--> 
       {% if request.user.email in request.emails_array %}
       <p>{%trans "Your email is already on the list to be notified."%} </p>
-      {%trans "Would you like to add another email?"%} <label for='cbx'></label><input type='checkbox' id='cbx' onclick="cbxCheck()">
+      <label class="form-check">
+        <input class="form-check-input" type="checkbox" id="cbx" onclick="cbxCheck()">
+        <span class="form-check-label">{% trans "Would you like to add another email?" %}</span>
+      </label>
       {% else %}
       <p>{%trans "Would you like an email upon completion?"%}</p>
       {% endif %}
@@ -37,23 +39,19 @@
       </form>
 
       <script>
-          const checkbox = document.getElementById('cbx').checked;
-          const form = document.getElementById('addEmail');
-          if (checkbox != true){
-          form.style.visibility ="hidden";}
-        else {
-            form.style.visibility ="visible";}
+              const checkboxElement = document.getElementById('cbx');
+              const emailForm = document.getElementById('addEmail');
+              if (checkboxElement && emailForm) {
+                emailForm.style.visibility = checkboxElement.checked ? "visible" : "hidden";
+              }
         function cbxCheck(){
-            const checkbox = document.getElementById('cbx').checked;
-            const form = document.getElementById('addEmail');
-            if (checkbox == true){
-            form.style.visibility ="visible";}
-          else{
-            form.style.visibility ="hidden";} 
+                if (checkboxElement && emailForm) {
+            emailForm.style.visibility = checkboxElement.checked ? "visible" : "hidden";
+                }
             }
       </script>
       
-    <button type="button" class="btn btn-secondary" data-toggle="collapse" data-target="#emails-button"><i class="far fa-envelope"></i> {% trans "Email Recipients"%}</button>
+    <button type="button" class="btn btn-secondary" data-bs-toggle="collapse" data-bs-target="#emails-button"><i class="far fa-envelope"></i> {% trans "Email Recipients"%}</button>
     <div id="emails-button" class="collapse">
       <br>
       {% if request.emails_array|length == 0 %}
@@ -67,19 +65,15 @@
     <!--End Email Block--> 
     
   {% elif request.status == 'Unprocessed' %}
-    <button class="btn btn-info btn-block progress-bar-striped" disabled>{%trans "Unprocessed"%}</button>
+    <button class="btn btn-info w-100 progress-bar-striped" disabled>{%trans "Unprocessed"%}</button>
     <br>
   {% elif request.status == 'Error' %}
-    <button class="btn btn-danger btn-block" disabled>{%trans "Error"%}</button>
+    <button class="btn btn-danger w-100" disabled>{%trans "Error"%}</button>
     <br>
     <p>{%trans "Return to "%} <a href="{% url 'ampliseq:ampliseq' %}">{%trans "AmpliSeq Home"%}</a> </p>
 
   {% elif request.status == 'Complete' %}
-    <div style="text-align: right">
-      <a href="{% url 'ampliseq:ampliseq' %}">{%trans "AmpliSeq Home"%}</a>
-      <br><br>
-    </div>
-    <button class="btn btn-success btn-block" disabled>{%trans "Complete"%} <i class="fas fa-check-circle"></i></button>
+    <button class="btn btn-success w-100" disabled>{%trans "Complete"%} <i class="fas fa-check-circle"></i></button>
     <br>
     <p>{%trans "These results will be available for 7 days."%}</p>
     <br>

@@ -5,36 +5,35 @@ Forms for the primer_finder app
 """
 
 # Standard imports
-from io import StringIO
 import re
-
-# Django imports
-from django.utils.translation import ugettext_lazy as _
-from django.forms import ModelForm
-from django import forms
-from dal import autocomplete
+from io import StringIO
 
 # Third-party imports
 from Bio import SeqIO
+from dal import autocomplete
+from django import forms
+from django.forms import ModelForm
+from django.utils.text import format_lazy
+from django.utils.translation import gettext_lazy as _
 
 # Portal-specific imports
-from olc_webportalv2.primer_finder.models import (
-    genera,
-    VerifierRequest,
-    ValidatorRequest
-)
 from olc_webportalv2.common.benchmarks import (
     EXCLUSIVITY_BENCHMARK_CHOICES,
     INCLUSIVITY_BENCHMARK_CHOICES,
+    validate_benchmark_panel,
 )
+from olc_webportalv2.common.forms import CompactLabelSuffixMixin
 from olc_webportalv2.metadata.models import Genus, SequenceData
-
+from olc_webportalv2.primer_finder.models import (
+    PrimerVerifierRequest,
+    ValidatorRequest,
+)
 
 mismatch_choices = (
     ('0', _('Zero')),
     ('1', _('One')),
     ('2', _('Two')),
-    ('3', _('Three'))
+    ('3', _('Three')),
 )
 
 
@@ -42,21 +41,72 @@ class SeqIDMultipleChoiceField(forms.ModelMultipleChoiceField):
     """Accept Select2 values and legacy whitespace-separated SeqIDs."""
 
     def clean(self, value):
+        """Normalize legacy SeqID strings before model-choice validation."""
         if isinstance(value, str):
             value = value.split()
         return super().clean(value)
 
 
-class VerifierForm(ModelForm):
+class PrimerVerifierForm(ModelForm):
     """
-    Form for the VerifierRequest model.
+    Form for the PrimerVerifierRequest model.
     """
+
+    inclusivity_genus = forms.ModelChoiceField(
+        queryset=Genus.objects.all(),
+        required=False,
+        label=_('Genus'),
+        widget=autocomplete.ModelSelect2(
+            url='metadata:genus_query_autocompleter',
+            attrs={'data-placeholder': _('Search genus ...')},
+        ),
+    )
+    exclusivity_genus = forms.ModelChoiceField(
+        queryset=Genus.objects.all(),
+        required=False,
+        label=_('Genus'),
+        widget=autocomplete.ModelSelect2(
+            url='metadata:genus_query_autocompleter',
+            attrs={'data-placeholder': _('Search genus ...')},
+        ),
+    )
+    inclusivity_seqids = SeqIDMultipleChoiceField(
+        queryset=SequenceData.objects.all(),
+        required=False,
+        label=_('Specific SeqIDs'),
+        widget=autocomplete.ModelSelect2Multiple(
+            url='metadata:seqid_autocompleter',
+            attrs={'data-placeholder': _('Search SeqIDs ...')},
+        ),
+    )
+    exclusivity_seqids = SeqIDMultipleChoiceField(
+        queryset=SequenceData.objects.all(),
+        required=False,
+        label=_('Specific SeqIDs'),
+        widget=autocomplete.ModelSelect2Multiple(
+            url='metadata:seqid_autocompleter',
+            attrs={'data-placeholder': _('Search SeqIDs ...')},
+        ),
+    )
+    inclusivity_benchmark = forms.ChoiceField(
+        required=False,
+        choices=(('', _('No benchmark dataset')),)
+        + INCLUSIVITY_BENCHMARK_CHOICES,
+        label=_('Benchmark dataset'),
+    )
+    exclusivity_benchmark = forms.ChoiceField(
+        required=False,
+        choices=(('', _('No benchmark dataset')),)
+        + EXCLUSIVITY_BENCHMARK_CHOICES,
+        label=_('Benchmark dataset'),
+    )
 
     class Meta:
         """
-        Meta class for the VerifierRequest form.
+        Meta class for the PrimerVerifierRequest form.
         """
-        model = VerifierRequest
+
+        model = PrimerVerifierRequest
         fields = [
             'project_name',
             'primer_sequences',
@@ -76,171 +126,79 @@ class VerifierForm(ModelForm):
             'exclusivity_benchmark',
         ]
         labels = {
-            "project_name": _("Project Name"),
-            "primer_sequences": _("Primer Sequence(s)"),
-            "probe_sequence": _("Probe Sequence"),
-            "mismatches": _("Maximum Number of Mismatches"),
-            "min_amplicon_size": _("Minimum Amplicon Size"),
-            "max_amplicon_size": _("Maximum Amplicon Size"),
-            "contig_breaks": _(
-                "Allow searching for amplicons over multiple contigs?"
+            'project_name': _('Project Name'),
+            'primer_sequences': _('Primer Sequence(s)'),
+            'probe_sequence': _('Probe Sequence'),
+            'mismatches': _('Maximum Number of Mismatches'),
+            'min_amplicon_size': _('Minimum Amplicon Size'),
+            'max_amplicon_size': _('Maximum Amplicon Size'),
+            'contig_breaks': _(
+                'Allow searching for amplicons over multiple contigs?'
             ),
-            "range_buffer": _("Minimum distance between amplicons"),
-            "inclusivity_panel": _(
-                "Genus/Genera to include in inclusivity panel"
+            'range_buffer': _('Minimum distance between amplicons'),
+            'inclusivity_panel': _(
+                'Genus/Genera to include in inclusivity panel'
             ),
-            "exclusivity_panel": _(
-                "Genus/Genera to include in exclusivity panel"
+            'exclusivity_panel': _(
+                'Genus/Genera to include in exclusivity panel'
             ),
+            'inclusivity_genus': _('Genus to include in inclusivity panel'),
+            'exclusivity_genus': _('Genus to include in exclusivity panel'),
+            'inclusivity_seqids': _('Specific inclusivity SeqIDs'),
+            'exclusivity_seqids': _('Specific exclusivity SeqIDs'),
         }
         widgets = {
-            "project_name": forms.TextInput(
+            'project_name': forms.TextInput(
                 attrs={
-                    "placeholder": _("Optional"),
-                    "style": "max-width: 18em"
+                    'placeholder': _('Optional'),
+                    'style': 'max-width: 18em',
                 }
             ),
-            "primer_sequences": forms.Textarea(
+            'primer_sequences': forms.Textarea(
                 attrs={
-                    "placeholder": _(
-                        ">Primer_Sequence1-F \n ACGTACGT... \n "
-                        ">Primer_Sequence1-R \n ACATGCC.... \n "
-                        ">Primer_Sequence2-F \n ...."
+                    'placeholder': _(
+                        '>Primer_Sequence1-F \n ACGTACGT... \n '
+                        '>Primer_Sequence1-R \n ACATGCC.... \n '
+                        '>Primer_Sequence2-F \n ....'
                     )
                 }
             ),
-            "probe_sequence": forms.TextInput(
+            'probe_sequence': forms.TextInput(
                 attrs={
-                    "placeholder": _("Optional"),
-                    "style": "max-width: 18em"
+                    'placeholder': _('Optional'),
+                    'style': 'max-width: 18em',
                 }
             ),
-            "mismatches": forms.Select(
-                choices=mismatch_choices, attrs={"style": "max-width: 18em"}
+            'mismatches': forms.Select(
+                choices=mismatch_choices, attrs={'style': 'max-width: 18em'}
             ),
-            "min_amplicon_size": forms.TextInput(
-                attrs={
-                    "style": "max-width: 18em"
-                }
+            'min_amplicon_size': forms.TextInput(
+                attrs={'style': 'max-width: 18em'}
             ),
-            "max_amplicon_size": forms.TextInput(
-                attrs={
-                    "style": "max-width: 18em"
-                }
+            'max_amplicon_size': forms.TextInput(
+                attrs={'style': 'max-width: 18em'}
             ),
-            "range_buffer": forms.TextInput(
-                attrs={
-                    "style": "max-width: 18em"
-                }
+            'range_buffer': forms.TextInput(
+                attrs={'style': 'max-width: 18em'}
             ),
-            "inclusivity_panel": forms.CheckboxSelectMultiple(),
-            "exclusivity_panel": forms.CheckboxSelectMultiple(),
+            'inclusivity_panel': forms.CheckboxSelectMultiple(
+                choices=INCLUSIVITY_BENCHMARK_CHOICES,
+            ),
+            'exclusivity_panel': forms.CheckboxSelectMultiple(
+                choices=EXCLUSIVITY_BENCHMARK_CHOICES,
+            ),
         }
 
     inclusivity_panel = forms.MultipleChoiceField(
         required=False,
         choices=INCLUSIVITY_BENCHMARK_CHOICES,
-        widget=forms.CheckboxSelectMultiple
+        widget=forms.CheckboxSelectMultiple,
     )
-
     exclusivity_panel = forms.MultipleChoiceField(
         required=False,
         choices=EXCLUSIVITY_BENCHMARK_CHOICES,
-        widget=forms.CheckboxSelectMultiple
+        widget=forms.CheckboxSelectMultiple,
     )
-
-    inclusivity_genus = forms.ModelChoiceField(
-        queryset=Genus.objects.all(), required=False,
-        label=_('Genus'),
-        widget=autocomplete.ModelSelect2(
-            url='geneseekr:genus_autocompleter',
-            attrs={
-                'data-placeholder': _('Autocomplete ...'),
-                'style': 'max-width: 18em'
-            }
-        )
-    )
-    exclusivity_genus = forms.ModelChoiceField(
-        queryset=Genus.objects.all(), required=False,
-        label=_('Genus'),
-        widget=autocomplete.ModelSelect2(
-            url='geneseekr:genus_autocompleter',
-            attrs={
-                'data-placeholder': _('Autocomplete ...'),
-                'style': 'max-width: 18em'
-            }
-        )
-    )
-    inclusivity_seqids = SeqIDMultipleChoiceField(
-        queryset=SequenceData.objects.all(),
-        to_field_name='seqid',
-        required=False,
-        widget=autocomplete.ModelSelect2Multiple(
-            url='metadata:seqid_autocompleter',
-            attrs={'data-placeholder': _('Search SeqIDs ...')}
-        ),
-        label=_('Specific SeqIDs')
-    )
-    exclusivity_seqids = SeqIDMultipleChoiceField(
-        queryset=SequenceData.objects.all(),
-        to_field_name='seqid',
-        required=False,
-        widget=autocomplete.ModelSelect2Multiple(
-            url='metadata:seqid_autocompleter',
-            attrs={'data-placeholder': _('Search SeqIDs ...')}
-        ),
-        label=_('Specific SeqIDs')
-    )
-    inclusivity_benchmark = forms.ChoiceField(
-        required=False,
-        choices=(('', _('No benchmark dataset')),) +
-        INCLUSIVITY_BENCHMARK_CHOICES,
-        label=_('Benchmark dataset')
-    )
-
-    exclusivity_benchmark = forms.ChoiceField(
-        required=False,
-        choices=(('', _('No benchmark dataset')),) +
-        EXCLUSIVITY_BENCHMARK_CHOICES,
-        label=_('Benchmark dataset')
-    )
-
-    def _clean_query_selection(self, prefix):
-        genus = self.cleaned_data.get(prefix + '_genus')
-        genus = genus.genus.strip() if genus else ''
-        raw_seqids = self.cleaned_data.get(prefix + '_seqids')
-        if hasattr(raw_seqids, 'values_list'):
-            seqids = list(raw_seqids.values_list('seqid', flat=True))
-        else:
-            seqids = raw_seqids or []
-            if isinstance(seqids, str):
-                seqids = seqids.split()
-        known_seqids = set(
-            SequenceData.objects.filter(seqid__in=seqids).values_list(
-                'seqid', flat=True
-            )
-        )
-        invalid_seqids = sorted(set(seqids).difference(known_seqids))
-        if invalid_seqids:
-            self.add_error(
-                prefix + '_seqids',
-                _('SeqIDs not found in the database: {0}.').format(
-                    ', '.join(invalid_seqids)
-                )
-            )
-        if seqids and any(not re.match(r'^\d{4}-[A-Z]+-\d{4}$', seqid)
-                          for seqid in seqids):
-            self.add_error(
-                prefix + '_seqids',
-                _('SeqIDs must use the format YYYY-LAB-####, one per line.')
-            )
-        if genus and not SequenceData.objects.filter(
-                genus__iexact=genus).exists():
-            self.add_error(
-                prefix + '_genus',
-                _('This genus is not present in the sequence database.')
-            )
-        return genus, seqids
 
     @staticmethod
     def clean_primer_names(primer_name):
@@ -248,13 +206,22 @@ class VerifierForm(ModelForm):
         Sanitize a primer base name (without the -F/-R suffix).
         Replace spaces/hyphens and non-word chars with underscores.
         """
-        return canonicalize_primer_base_name(primer_name)
+        if primer_name is None:
+            return ''
+        name = str(primer_name).strip()
+        # Replace spaces and hyphens with underscore in the base
+        name = name.replace(' ', '_').replace('-', '_')
+        # Collapse other disallowed characters to underscore
+        name = re.sub(r'[^A-Za-z0-9_]', '_', name)
+        # Collapse multiple underscores
+        name = re.sub(r'_+', '_', name).strip('_')
+        return name
 
     @staticmethod
     def _canonicalize_header(
         *,  # Enforce keyword args
         header,
-        error_list
+        error_list,
     ) -> tuple:
         """
         Canonicalize a FASTA header to Base-Dir where Dir in {F,R}.
@@ -266,60 +233,66 @@ class VerifierForm(ModelForm):
         :return: Tuple of (canonical header or None, error_list).
         """
         if header is None:
-            error_list.append(_("Empty primer header"))
+            error_list.append(_('Empty primer header'))
             return None, error_list
 
         raw = str(header).strip()
         # Normalize legacy suffixes
-        if raw.endswith("_F"):
-            raw = raw[:-2] + "-F"
-        elif raw.endswith("_R"):
-            raw = raw[:-2] + "-R"
+        if raw.endswith('_F'):
+            raw = raw[:-2] + '-F'
+        elif raw.endswith('_R'):
+            raw = raw[:-2] + '-R'
 
         # Must end with -F or -R
-        if not (raw.endswith("-F") or raw.endswith("-R")):
+        if not (raw.endswith('-F') or raw.endswith('-R')):
             error_list.append(
-                _(
-                    "Primer {name} must end with -F or -R (e.g., zraS1-F)"
-                ).format(
-                    name=header
+                format_lazy(
+                    _('Primer {name} must end with -F or -R (e.g., zraS1-F)'),
+                    name=header,
                 )
             )
             return None, error_list
 
         # Split once at the last hyphen (direction separator)
         try:
-            base, dir_flag = raw.rsplit("-", 1)
+            base, dir_flag = raw.rsplit('-', 1)
         except ValueError:
             error_list.append(
-                _(
-                    "Primer {name} must contain exactly one hyphen before F/R"
-                ).format(
-                    name=header
+                format_lazy(
+                    _(
+                        'Primer {name} must contain exactly one hyphen '
+                        'before F/R'
+                    ),
+                    name=header,
                 )
             )
             return None, error_list
 
         # Sanitize base (remove any hyphens/punctuations inside base)
-        base_clean = VerifierForm.clean_primer_names(base)
+        base_clean = PrimerVerifierForm.clean_primer_names(base)
         if not base_clean:
             error_list.append(
-                _(
-                    "Primer {name} has an empty base name before the suffix"
-                ).format(
-                    name=header
+                format_lazy(
+                    _(
+                        'Primer {name} has an empty base name before the '
+                        'suffix'
+                    ),
+                    name=header,
                 )
             )
             return None, error_list
 
         dir_flag = dir_flag.upper()
-        if dir_flag not in ("F", "R"):
+        if dir_flag not in ('F', 'R'):
             error_list.append(
-                _("Primer {name} must end with -F or -R").format(name=header)
+                format_lazy(
+                    _('Primer {name} must end with -F or -R'),
+                    name=header,
+                )
             )
             return None, error_list
 
-        canonical = "{0}-{1}".format(base_clean, dir_flag)
+        canonical = f'{base_clean}-{dir_flag}'
 
         return canonical, error_list
 
@@ -341,7 +314,7 @@ class VerifierForm(ModelForm):
                 primer details.
         """
         fasta_io = StringIO(primer_sequences)
-        records = SeqIO.parse(fasta_io, "fasta")
+        records = SeqIO.parse(fasta_io, 'fasta')
         primer_set = set()
         primer_dict = {}
         primer_details = {}
@@ -352,31 +325,29 @@ class VerifierForm(ModelForm):
         seen_headers = set()
 
         for record in records:
-            # Biopython's record.id contains only the first whitespace-delimited
-            # portion of a FASTA header. Use record.description so names containing
-            # spaces can be normalized rather than truncated.
-            raw_header = (record.description or record.id).strip()
-
-            canonical, error_list = VerifierForm._canonicalize_header(
-                header=raw_header,
-                error_list=error_list
+            # Canonicalize header up front
+            canonical, error_list = PrimerVerifierForm._canonicalize_header(
+                header=record.id, error_list=error_list
             )
             if not canonical:
+                # Skip this record; error already added
                 continue
 
+            # Deduplicate headers if necessary
             if canonical in seen_headers:
                 error_list.append(
-                    _("Duplicate primer header {name}").format(
-                        name=canonical
+                    format_lazy(
+                        _('Duplicate primer header {name}'),
+                        name=canonical,
                     )
                 )
                 continue
             seen_headers.add(canonical)
 
-            base_primer, dir_flag = canonical.rsplit("-", 1)
-            direction = "forward" if dir_flag == "F" else "reverse"
-
-            if direction == "forward":
+            # Parse direction and base from canonical
+            base_primer, dir_flag = canonical.rsplit('-', 1)
+            direction = 'forward' if dir_flag == 'F' else 'reverse'
+            if direction == 'forward':
                 found_forward = True
             else:
                 found_reverse = True
@@ -387,83 +358,76 @@ class VerifierForm(ModelForm):
             else:
                 primer_dict[base_primer].append(direction)
 
+            # Sequence validations
             if not record.seq:
                 error_list.append(
-                    _(
-                        "Primer {name} does not have any sequence data"
-                    ).format(
-                        name=canonical
+                    format_lazy(
+                        _('Primer {name} does not have any sequence data'),
+                        name=canonical,
                     )
                 )
-
             illegal_nts = {}
             for iterator, nuc in enumerate(record.seq):
                 if nuc.upper() not in [
-                    "A",
-                    "C",
-                    "G",
-                    "T",
-                    "R",
-                    "Y",
-                    "S",
-                    "W",
-                    "K",
-                    "M",
-                    "B",
-                    "D",
-                    "H",
-                    "V",
-                    "N",
+                    'A',
+                    'C',
+                    'G',
+                    'T',
+                    'R',
+                    'Y',
+                    'S',
+                    'W',
+                    'K',
+                    'M',
+                    'B',
+                    'D',
+                    'H',
+                    'V',
+                    'N',
                 ]:
                     illegal_nts[iterator + 1] = nuc
-
             if len(illegal_nts) == 1:
                 error_list.append(
-                    _(
-                        "Primer {name} has an illegal character:\n{info}"
-                    ).format(
+                    format_lazy(
+                        _('Primer {name} has an illegal character:\n{info}'),
                         name=canonical,
-                        info=illegal_nts
+                        info=illegal_nts,
                     )
                 )
-            elif len(illegal_nts) > 1:
+            if len(illegal_nts) > 1:
                 error_list.append(
-                    _(
-                        "Primer {name} has multiple illegal characters:"
-                        "\n{info}"
-                    ).format(
+                    format_lazy(
+                        _(
+                            'Primer {name} has multiple illegal characters:'
+                            '\n{info}'
+                        ),
                         name=canonical,
-                        info=illegal_nts
+                        info=illegal_nts,
                     )
                 )
 
+            # Store canonical header and sequence
             if base_primer not in primer_details:
-                primer_details[base_primer] = {}
-
-            # Store the normalized name rather than the whitespace-containing input.
+                primer_details[base_primer] = dict()
             record.id = canonical
-            record.name = canonical
-            record.description = canonical
-
-            primer_details[base_primer][canonical] = record.seq
-
-            primer_string += ">{header}\r\n{sequence}\r\n".format(
-                header=canonical,
-                sequence=record.seq
-            )
+            primer_details[base_primer][record.id] = record.seq
+            primer_string += f'>{record.id}\r\n{record.seq}\r\n'
 
         if not primer_set:
-            error_list.append(_("No valid primers supplied"))
+            error_list.append(_('No valid primers supplied'))
 
         # Require both directions per base when unidirectional=True (default)
         for base_primer, directions in primer_dict.items():
-            for direction in ["forward", "reverse"]:
+            for direction in ['forward', 'reverse']:
                 if direction not in directions and unidirectional:
                     error_list.append(
-                        _(
-                            "Primer set {name} is missing a {direction} primer"
-                        ).format(
-                            name=base_primer, direction=direction
+                        format_lazy(
+                            _(
+                                'Primer set {name} is missing a {direction} '
+                                'primer'
+                            ),
+                            name=base_primer,
+                            direction=direction,
                         )
                     )
 
@@ -471,15 +435,11 @@ class VerifierForm(ModelForm):
         if unidirectional and (not found_forward or not found_reverse):
             if not found_forward:
                 error_list.append(
-                    _(
-                        "At least one forward primer (-F) is required"
-                    )
+                    _('At least one forward primer (-F) is required')
                 )
             if not found_reverse:
                 error_list.append(
-                    _(
-                        "At least one reverse primer (-R) is required"
-                    )
+                    _('At least one reverse primer (-R) is required')
                 )
 
         fasta_io.close()
@@ -504,64 +464,105 @@ class VerifierForm(ModelForm):
         # Primer Validation
         primer_list = []
         primer_details = {}
-        primer_sequences = self.cleaned_data['primer_sequences']
+        primer_sequences = self.cleaned_data.get('primer_sequences', '')
         if not primer_sequences:
             error_list.append(
                 _('Please provide FASTA-formatted forward and reverse primers')
             )
         else:
-            primer_sequences, error_list, primer_list, primer_details = \
-                VerifierForm.validate_primers(
-                    primer_sequences=primer_sequences,
-                    error_list=error_list
+            primer_sequences, error_list, primer_list, primer_details = (
+                PrimerVerifierForm.validate_primers(
+                    primer_sequences=primer_sequences, error_list=error_list
                 )
+            )
 
         # Probe
-        probe_sequence = \
-            self.cleaned_data["probe_sequence"].replace(" ", "").rstrip()
-        allowed_chars = "acgt"
+        probe_sequence = (
+            (self.cleaned_data.get('probe_sequence') or '')
+            .replace(' ', '')
+            .rstrip()
+        )
+        allowed_chars = 'acgt'
         if not all(char in allowed_chars for char in probe_sequence.lower()):
             error_list.append(
                 _(
-                    "Only the following characters are allowed in the probe "
-                    "sequence: A, C, G, and T"
+                    'Only the following characters are allowed in the probe '
+                    'sequence: A, C, G, and T'
                 )
             )
 
         # Inclusivity and Exclusivity Panels
-        inclusivity_panel = self.cleaned_data.get('inclusivity_panel') or []
-        exclusivity_panel = self.cleaned_data.get('exclusivity_panel') or []
-
-        panel_overlap = set(inclusivity_panel).intersection(
-            set(exclusivity_panel)
+        inclusivity_panel = (
+            self.cleaned_data.get('inclusivity_panel', []) or []
         )
-        if panel_overlap:
-            error_list.append(
-                _(
-                    'The following panel(s) cannot be selected for both '
-                    'inclusivity and exclusivity: {0}.'
-                ).format(
-                    ', '.join(sorted(panel_overlap))
-                )
-            )
-
+        exclusivity_panel = (
+            self.cleaned_data.get('exclusivity_panel', []) or []
+        )
         inclusivity_genus, inclusivity_seqids = self._clean_query_selection(
             'inclusivity'
         )
         exclusivity_genus, exclusivity_seqids = self._clean_query_selection(
             'exclusivity'
         )
-        if (
-            not inclusivity_panel and not exclusivity_panel and
-            not inclusivity_genus and not exclusivity_genus and
-            not inclusivity_seqids and not exclusivity_seqids and
-            not self.cleaned_data.get('inclusivity_benchmark') and
-            not self.cleaned_data.get('exclusivity_benchmark')
+        inclusivity_benchmark = self.cleaned_data.get(
+            'inclusivity_benchmark', ''
+        )
+        exclusivity_benchmark = self.cleaned_data.get(
+            'exclusivity_benchmark', ''
+        )
+        if not (
+            inclusivity_panel
+            or exclusivity_panel
+            or inclusivity_genus
+            or exclusivity_genus
+            or inclusivity_seqids
+            or exclusivity_seqids
+            or inclusivity_benchmark
+            or exclusivity_benchmark
         ):
             error_list.append(
-                _('Please select at least one genus in either the inclusivity '
-                  'or exclusivity panel.')
+                _(
+                    'Select at least one benchmark, genus, or SeqID '
+                    'for either '
+                    'panel.'
+                )
             )
+
+        inclusivity_benchmarks = set(inclusivity_panel)
+        exclusivity_benchmarks = set(exclusivity_panel)
+        if inclusivity_benchmark:
+            inclusivity_benchmarks.add(inclusivity_benchmark)
+        if exclusivity_benchmark:
+            exclusivity_benchmarks.add(exclusivity_benchmark)
+        if inclusivity_benchmarks.intersection(exclusivity_benchmarks):
+            error_list.append(
+                _('A benchmark dataset cannot be assigned to both panels.')
+            )
+        if (
+            inclusivity_genus
+            and exclusivity_genus
+            and (inclusivity_genus.casefold() == exclusivity_genus.casefold())
+        ):
+            error_list.append(_('A genus cannot be assigned to both panels.'))
+        if set(inclusivity_seqids).intersection(exclusivity_seqids):
+            error_list.append(_('A SeqID cannot be assigned to both panels.'))
+
+        for benchmark_name in inclusivity_benchmarks:
+            try:
+                validate_benchmark_panel(
+                    benchmark_name=benchmark_name,
+                    panel='inclusivity',
+                )
+            except ValueError as exc:
+                error_list.append(str(exc))
+        for benchmark_name in exclusivity_benchmarks:
+            try:
+                validate_benchmark_panel(
+                    benchmark_name=benchmark_name,
+                    panel='exclusivity',
+                )
+            except ValueError as exc:
+                error_list.append(str(exc))
 
         # Minimum Amplicon Size
         min_amplicon_size = self.cleaned_data.get('min_amplicon_size')
@@ -572,13 +573,23 @@ class VerifierForm(ModelForm):
                 )
             if min_amplicon_size > self.MAX_AMPLICON_SIZE:
                 error_list.append(
-                    _('The minimum amplicon size cannot be greater than {max} '
-                      'bp'.format(max=self.MAX_AMPLICON_SIZE))
+                    format_lazy(
+                        _(
+                            'The minimum amplicon size cannot be greater '
+                            'than {max} bp'
+                        ),
+                        max=self.MAX_AMPLICON_SIZE,
+                    )
                 )
         except TypeError:
             error_list.append(
-                _('Please enter an integer between 0 and {max} for the minimum '
-                  'amplicon size'.format(max=self.MAX_AMPLICON_SIZE))
+                format_lazy(
+                    _(
+                        'Please enter an integer between 0 and {max} for '
+                        'the minimum amplicon size'
+                    ),
+                    max=self.MAX_AMPLICON_SIZE,
+                )
             )
 
         # Maximum Amplicon Size
@@ -590,16 +601,22 @@ class VerifierForm(ModelForm):
                 )
             if max_amplicon_size > self.MAX_AMPLICON_SIZE:
                 error_list.append(
-                    _('The maximum amplicon size cannot be greater than {max} '
-                      'bp'.format(max=self.MAX_AMPLICON_SIZE))
+                    format_lazy(
+                        _(
+                            'The maximum amplicon size cannot be greater '
+                            'than {max} bp'
+                        ),
+                        max=self.MAX_AMPLICON_SIZE,
+                    )
                 )
         except TypeError:
             error_list.append(
-                _(
-                    'Please enter an integer between 0 and {max} for the '
-                    'maximum amplicon size'.format(
-                        max=self.MAX_AMPLICON_SIZE
-                    )
+                format_lazy(
+                    _(
+                        'Please enter an integer between 0 and {max} for '
+                        'the maximum amplicon size'
+                    ),
+                    max=self.MAX_AMPLICON_SIZE,
                 )
             )
 
@@ -615,20 +632,22 @@ class VerifierForm(ModelForm):
                 )
             if range_buffer > self.RANGE_BUFFER:
                 error_list.append(
-                    _(
-                        'The minimum distance between amplicons cannot be '
-                        'greater than {max} bp'.format(
-                            max=self.RANGE_BUFFER
-                        )
+                    format_lazy(
+                        _(
+                            'The minimum distance between amplicons '
+                            'cannot be greater than {max} bp'
+                        ),
+                        max=self.RANGE_BUFFER,
                     )
                 )
         except TypeError:
             error_list.append(
-                _(
-                    'Please enter an integer between 0 and {max} for the '
-                    'minimum distance between amplicons'.format(
-                        max=self.RANGE_BUFFER
-                    )
+                format_lazy(
+                    _(
+                        'Please enter an integer between 0 and {max} for '
+                        'the minimum distance between amplicons'
+                    ),
+                    max=self.RANGE_BUFFER,
                 )
             )
 
@@ -636,34 +655,52 @@ class VerifierForm(ModelForm):
         if error_list:
             raise forms.ValidationError(error_list)
         return {
-            "primer_list": primer_list,
-            "primer_sequences": primer_sequences,
-            "primer_details": primer_details,
-            "probe_sequence": probe_sequence,
-            "inclusivity_panel": inclusivity_panel,
-            "exclusivity_panel": exclusivity_panel,
-            "inclusivity_genus": inclusivity_genus,
-            "exclusivity_genus": exclusivity_genus,
-            "inclusivity_seqids": inclusivity_seqids,
-            "exclusivity_seqids": exclusivity_seqids,
-            "inclusivity_benchmark": self.cleaned_data.get(
-                'inclusivity_benchmark'
-            ),
-            "exclusivity_benchmark": self.cleaned_data.get(
-                'exclusivity_benchmark'
-            ),
-            "project_name": self.cleaned_data.get("project_name"),
+            'primer_list': primer_list,
+            'primer_sequences': primer_sequences,
+            'primer_details': primer_details,
+            'probe_sequence': probe_sequence,
+            'inclusivity_panel': inclusivity_panel,
+            'exclusivity_panel': exclusivity_panel,
+            'inclusivity_genus': inclusivity_genus,
+            'exclusivity_genus': exclusivity_genus,
+            'inclusivity_seqids': inclusivity_seqids,
+            'exclusivity_seqids': exclusivity_seqids,
+            'inclusivity_benchmark': inclusivity_benchmark,
+            'exclusivity_benchmark': exclusivity_benchmark,
+            'project_name': self.cleaned_data.get('project_name'),
         }
 
+    def _clean_query_selection(self, prefix):
+        genus = self.cleaned_data.get(prefix + '_genus')
+        genus = genus.genus.strip() if genus else ''
+        raw_seqids = self.cleaned_data.get(prefix + '_seqids')
+        if hasattr(raw_seqids, 'values_list'):
+            seqids = list(raw_seqids.values_list('seqid', flat=True))
+        else:
+            seqids = raw_seqids or []
+            if isinstance(seqids, str):
+                seqids = seqids.split()
+        if (
+            genus
+            and not SequenceData.objects.filter(genus__iexact=genus).exists()
+        ):
+            self.add_error(
+                prefix + '_genus',
+                _('This genus is not present in the sequence database.'),
+            )
+        return genus, sorted(set(seqids))
 
-class ValidatorForm(ModelForm):
+
+class PrimerValidatorForm(ModelForm):
     """
-    ValidatorForm class for the ValidatorRequest model.
+    PrimerValidatorForm class for the ValidatorRequest model.
     """
+
     class Meta:
         """
-        Meta class for the ValidatorForm.
+        Meta class for the PrimerValidatorForm.
         """
+
         model = ValidatorRequest
 
         fields = [
@@ -679,31 +716,34 @@ class ValidatorForm(ModelForm):
             'reverse_primer': _('Reverse Primer Sequence'),
             'probe_sequence': _('Probe Sequence'),
             'inclusivity_panel': _('Inclusivity panel'),
-
         }
         widgets = {
             'project_name': forms.TextInput(
-                attrs={'placeholder': _('Optional'),
-                       'style': 'max-width: 18em'
-                       }
+                attrs={
+                    'placeholder': _('Optional'),
+                    'style': 'max-width: 18em',
+                }
             ),
             'forward_primer': forms.TextInput(
-                attrs={'placeholder': _('ACGTACGT...'),
-                       'style': 'max-width: 18em'
-                       }
+                attrs={
+                    'placeholder': _('ACGTACGT...'),
+                    'style': 'max-width: 18em',
+                }
             ),
             'reverse_primer': forms.TextInput(
-                attrs={'placeholder': _('ACGTACGT...'),
-                       'style': 'max-width: 18em'
-                       }
+                attrs={
+                    'placeholder': _('ACGTACGT...'),
+                    'style': 'max-width: 18em',
+                }
             ),
             'probe_sequence': forms.TextInput(
-                attrs={'placeholder': _('Optional'),
-                       'style': 'max-width: 18em'
-                       }
+                attrs={
+                    'placeholder': _('Optional'),
+                    'style': 'max-width: 18em',
+                }
             ),
             'inclusivity_panel': forms.CheckboxSelectMultiple(
-                choices=genera,
+                choices=INCLUSIVITY_BENCHMARK_CHOICES,
             ),
         }
 
@@ -716,27 +756,32 @@ class ValidatorForm(ModelForm):
         error_list = list()
         primer_details = dict()
         # Primers
-        forward_primer = self.cleaned_data['forward_primer']
-        reverse_primer = self.cleaned_data['reverse_primer']
-        forward_primer, error_list, primer_list, forward_primer_details = \
-            VerifierForm.validate_primers(
-                primer_sequences='>primer-F\r\n{forward}'.format(
-                    forward=forward_primer
-                ),
+        forward_primer = self.cleaned_data.get('forward_primer')
+        reverse_primer = self.cleaned_data.get('reverse_primer')
+        if forward_primer is None or reverse_primer is None:
+            return self.cleaned_data
+        forward_primer, error_list, primer_list, forward_primer_details = (
+            PrimerVerifierForm.validate_primers(
+                primer_sequences=f'>primer-F\r\n{forward_primer}',
                 error_list=error_list,
-                unidirectional=False)
-        reverse_primer, error_list, primer_list, reverse_primer_details = \
-            VerifierForm.validate_primers(
-                primer_sequences='>primer-R\r\n{reverse}'.format(
-                    reverse=reverse_primer
-                ),
+                unidirectional=False,
+            )
+        )
+        reverse_primer, error_list, primer_list, reverse_primer_details = (
+            PrimerVerifierForm.validate_primers(
+                primer_sequences=f'>primer-R\r\n{reverse_primer}',
                 error_list=error_list,
-                unidirectional=False)
+                unidirectional=False,
+            )
+        )
         primer_details.update(forward_primer_details)
         primer_details.update(reverse_primer_details)
         # Probe
-        probe_sequence = \
-            self.cleaned_data['probe_sequence'].replace(' ', '').rstrip()
+        probe_sequence = (
+            (self.cleaned_data.get('probe_sequence') or '')
+            .replace(' ', '')
+            .rstrip()
+        )
         allowed_chars = 'acgt'
         if not all(char in allowed_chars for char in probe_sequence.lower()):
             error_list.append(
@@ -746,7 +791,7 @@ class ValidatorForm(ModelForm):
                 )
             )
         # At least one option of the inclusivity panels must be selected
-        inclusivity_panel = self.cleaned_data['inclusivity_panel']
+        inclusivity_panel = self.cleaned_data.get('inclusivity_panel') or []
         if not inclusivity_panel:
             error_list.append(
                 _('Please select an option for the inclusivity panel.')
@@ -760,378 +805,447 @@ class ValidatorForm(ModelForm):
             'primer_details': primer_details,
             'probe_sequence': probe_sequence,
             'inclusivity_panel': inclusivity_panel,
-            'project_name': self.cleaned_data.get('project_name')
+            'project_name': self.cleaned_data.get('project_name'),
         }
 
 
-class ValidatorExperimentForm(forms.Form):
-    """Collect request-wide locked-down Validator settings."""
-    project_name = forms.CharField(required=False, max_length=256)
+class ValidatorExperimentForm(CompactLabelSuffixMixin, forms.Form):
+    """Request-wide PrimerValidator configuration."""
+
+    project_name = forms.CharField(
+        required=False,
+        max_length=256,
+        label=_('Project Name'),
+        help_text=_(
+            'Optional: give this experiment a name you will recognize later.'
+        ),
+        widget=forms.TextInput(attrs={'class': 'form-control'}),
+    )
     mismatches = forms.IntegerField(
-        min_value=0, max_value=3, initial=3,
-        label='Maximum Number of Mismatches'
+        min_value=0,
+        max_value=3,
+        initial=3,
+        label=_('Maximum number of mismatches'),
+        widget=forms.NumberInput(attrs={'class': 'form-control'}),
     )
     min_amplicon_size = forms.IntegerField(
-        min_value=0, max_value=10000, initial=0,
-        label='Minimum Amplicon Size'
+        min_value=0,
+        max_value=10000,
+        initial=0,
+        label=_('Minimum amplicon size'),
+        widget=forms.NumberInput(attrs={'class': 'form-control'}),
     )
     max_amplicon_size = forms.IntegerField(
-        min_value=0, max_value=10000, initial=1500,
-        label='Maximum Amplicon Size'
+        min_value=0,
+        max_value=10000,
+        initial=1500,
+        label=_('Maximum amplicon size'),
+        widget=forms.NumberInput(attrs={'class': 'form-control'}),
     )
     range_buffer = forms.IntegerField(
-        min_value=0, max_value=200, initial=0,
-        label='Minimum distance between amplicons'
+        min_value=0,
+        max_value=200,
+        initial=0,
+        label=_('Minimum distance between amplicons'),
+        widget=forms.NumberInput(attrs={'class': 'form-control'}),
     )
     contig_breaks = forms.BooleanField(
-        required=False, initial=False,
-        label='Allow searching for amplicons over multiple contigs?'
+        required=False,
+        initial=False,
+        label=_('Allow searching across multiple contigs'),
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}),
     )
-    classification_rule = forms.ChoiceField(choices=(
-        ('none', 'No classification rule'),
-        ('salmonella', 'Salmonella: invA or stn required'),
-    ), help_text=(
-        'Optional diagnostic rule. Salmonella classification uses only invA '
-        'and stn; extra targets may be included but do not affect the '
-        'classification or sample exclusions.'
-    ))
-    logic = forms.ChoiceField(choices=(
-        ('', 'No logic'),
-        ('AND', 'All'),
-        ('OR', 'Any'),
-    ), required=False, help_text=(
-        'Optional: use All when every target is required, or Any when at '
-        'least one target is required. Leave as No logic for one standalone '
-        'target.'
-    ))
-
-    gene_exclusion_categories = forms.MultipleChoiceField(
+    classification_rule = forms.ChoiceField(
+        label=_('Classification rule'),
         choices=(
-            ('FRAME_SHIFT', 'Frame shift'),
-            ('INTERNAL_STOP', 'Internal stop'),
-            ('PARTIAL_CONTIG_END', 'Partial contig end'),
-            ('EXTENDED', 'Extended gene'),
+            ('none', _('No classification rule')),
+            ('salmonella', _('Salmonella: invA or stn required')),
         ),
-        widget=forms.CheckboxSelectMultiple,
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+    logic = forms.ChoiceField(
+        label=_('Logic'),
+        choices=(('', _('No logic')), ('AND', _('All')), ('OR', _('Any'))),
+        required=False,
+        widget=forms.Select(attrs={'class': 'form-select'}),
+        help_text=_(
+            'Applies to targets in each sample. Leave as No logic to evaluate '
+            'targets independently.'
+        ),
+    )
+    gene_exclusion_categories = forms.MultipleChoiceField(
+        label=_('Sample exclusion gene-analysis categories'),
+        choices=(
+            ('FRAME_SHIFT', _('Frame shift')),
+            ('INTERNAL_STOP', _('Internal stop')),
+            ('PARTIAL_CONTIG_END', _('Partial contig end')),
+            ('EXTENDED', _('Extended gene')),
+        ),
+        widget=forms.CheckboxSelectMultiple(attrs={'disabled': True}),
         required=False,
         initial=(
-            'FRAME_SHIFT', 'INTERNAL_STOP',
-            'PARTIAL_CONTIG_END', 'EXTENDED',
+            'FRAME_SHIFT',
+            'INTERNAL_STOP',
+            'PARTIAL_CONTIG_END',
+            'EXTENDED',
         ),
-        label='Sample exclusion gene-analysis categories',
     )
     inclusivity_panel = forms.MultipleChoiceField(
+        label=_('Inclusivity Panel'),
         choices=INCLUSIVITY_BENCHMARK_CHOICES,
-        widget=forms.CheckboxSelectMultiple,
-        required=False
+        widget=forms.CheckboxSelectMultiple(),
+        required=False,
     )
-
     exclusivity_panel = forms.MultipleChoiceField(
+        label=_('Exclusivity Panel'),
         choices=EXCLUSIVITY_BENCHMARK_CHOICES,
-        widget=forms.CheckboxSelectMultiple,
-        required=False
+        widget=forms.CheckboxSelectMultiple(),
+        required=False,
     )
 
     def clean(self):
+        """Validate panel choices and amplicon size bounds."""
         cleaned_data = super().clean()
         inclusivity = set(cleaned_data.get('inclusivity_panel') or [])
         exclusivity = set(cleaned_data.get('exclusivity_panel') or [])
         if not inclusivity and not exclusivity:
             raise forms.ValidationError(
-                'Select at least one inclusivity or exclusivity panel.'
+                _('Select at least one inclusivity or exclusivity panel.')
             )
-
         overlap = inclusivity.intersection(exclusivity)
         if overlap:
             raise forms.ValidationError(
-                'The following panel(s) cannot be selected for both inclusivity '
-                'and exclusivity: {0}.'.format(
-                    ', '.join(sorted(overlap))
+                format_lazy(
+                    _(
+                        'A panel cannot be selected as both inclusivity and '
+                        'exclusivity: {0}.'
+                    ),
+                    ', '.join(sorted(overlap)),
                 )
             )
-
         minimum = cleaned_data.get('min_amplicon_size')
         maximum = cleaned_data.get('max_amplicon_size')
-        if (
-            minimum is not None and
-            maximum is not None and
-            minimum > maximum
-        ):
+        if minimum is not None and maximum is not None and minimum > maximum:
             raise forms.ValidationError(
-                'The minimum amplicon size cannot be greater than the '
-                'maximum amplicon size.'
+                _('Minimum amplicon size cannot exceed maximum amplicon size.')
             )
-
-        if cleaned_data.get('classification_rule') not in (None, '', 'none'):
-            # Classification rules define their own required-target semantics.
+        if cleaned_data.get('classification_rule') == 'salmonella':
             cleaned_data['logic'] = ''
         return cleaned_data
 
 
-class ValidatorTargetForm(forms.Form):
-    """Collect one sample and diagnostic target in one form row."""
+class ValidatorTargetForm(CompactLabelSuffixMixin, forms.Form):
+    """One sample target, with primer, probe, and optional gene references."""
+
+    sample_name = forms.CharField(
+        required=False,
+        max_length=128,
+        label=_('Sample name'),
+        widget=forms.TextInput(
+            attrs={
+                'class': 'form-control',
+                'placeholder': _('Sample name'),
+            }
+        ),
+    )
     target_name = forms.CharField(
-        max_length=128, widget=forms.TextInput(attrs={
-            'placeholder': 'invA'
-        })
+        max_length=62,
+        label=_('Target name'),
+        widget=forms.TextInput(
+            attrs={
+                'class': 'form-control',
+                'placeholder': 'invA',
+            }
+        ),
     )
     forward_primer = forms.CharField(
-        required=False, max_length=10000, widget=forms.TextInput(attrs={
-            'placeholder': '5\' - 3\' primer sequence'
-        })
+        required=False,
+        max_length=64,
+        label=_('Forward primer sequence'),
+        widget=forms.TextInput(
+            attrs={
+                'class': 'form-control validator-sequence-input',
+                'placeholder': _("5' - 3' primer sequence"),
+            }
+        ),
     )
     reverse_primer = forms.CharField(
-        required=False, max_length=10000, widget=forms.TextInput(attrs={
-            'placeholder': '5\' - 3\' primer sequence'
-        })
+        required=False,
+        max_length=64,
+        label=_('Reverse primer sequence'),
+        widget=forms.TextInput(
+            attrs={
+                'class': 'form-control validator-sequence-input',
+                'placeholder': _("5' - 3' primer sequence"),
+            }
+        ),
     )
     probe_sequence = forms.CharField(
-        required=False, max_length=10000, widget=forms.TextInput(attrs={
-            'placeholder': 'Optional probe sequence',
-            'title': (
-                'When a probe is supplied, the amplicon counts as detected '
-                'only when the probe also satisfies the selected criterion.'
-            )
-        })
+        required=False,
+        max_length=10000,
+        label=_('Probe (optional)'),
+        widget=forms.TextInput(
+            attrs={
+                'class': 'form-control validator-sequence-input',
+                'placeholder': _('Optional probe sequence'),
+            }
+        ),
     )
     probe_evaluation_method = forms.ChoiceField(
         required=False,
         choices=(
-            ('percent_identity', 'Minimum percent identity'),
-            ('max_differences', 'Maximum total differences'),
+            ('percent_identity', _('Identity')),
+            ('max_differences', _('Differences')),
         ),
         initial='percent_identity',
-        widget=forms.RadioSelect,
-        help_text=(
-            'Choose one method for deciding whether this target probe passes. '
-            'Total differences are probe mismatches plus probe gaps.'
-        )
+        widget=forms.RadioSelect(),
     )
     probe_percent_identity = forms.FloatField(
         required=False,
         initial=80.0,
         min_value=0.0,
         max_value=100.0,
-        widget=forms.NumberInput(attrs={
-            'min': '0', 'max': '100', 'step': '0.1',
-            'title': (
-                'Minimum accepted probe percent identity. A value of 80 '
-                'requires at least 80% identity.'
-            )
-        }),
-        label='Minimum percent identity (%)'
+        widget=forms.NumberInput(
+            attrs={
+                'class': 'form-control',
+                'min': '0',
+                'max': '100',
+                'step': '0.1',
+            }
+        ),
     )
     probe_max_differences = forms.IntegerField(
         required=False,
-        initial=3,
+        initial=2,
         min_value=0,
-        widget=forms.NumberInput(attrs={
-            'min': '0', 'step': '1',
-            'title': (
-                'Maximum accepted total probe differences. Total differences '
-                'equal mismatches plus gaps.'
-            )
-        }),
-        label='Maximum total differences'
+        widget=forms.NumberInput(
+            attrs={
+                'class': 'form-control',
+                'min': '0',
+                'step': '1',
+            }
+        ),
     )
     gene_sequence = forms.CharField(
         required=False,
-        widget=forms.Textarea(attrs={
-            'placeholder': '>gene_name\nACGTACGT...'
-        }),
-        max_length=100000
+        max_length=100000,
+        label=_('Gene sequence'),
+        widget=forms.Textarea(
+            attrs={
+                'class': 'form-control validator-sequence-input',
+                'rows': 4,
+                'placeholder': '>gene_name\nACGTACGT...',
+            }
+        ),
     )
-    reference_fasta = forms.FileField(required=False)
+    reference_fasta = forms.FileField(
+        required=False,
+        label=_('Target-specific multi-FASTA upload'),
+        widget=forms.ClearableFileInput(attrs={'class': 'form-control'}),
+    )
 
     def clean(self):
-        """Require valid diagnostic primers and optional DNA sequences."""
+        """Normalize target fields and validate optional sequence uploads."""
         cleaned_data = super().clean()
         target_name = canonicalize_primer_base_name(
             cleaned_data.get('target_name')
         )
-
         if not target_name:
-            self.add_error(
-                'target_name',
-                'Enter a valid target name.'
-            )
+            self.add_error('target_name', _('Enter a valid target name.'))
         else:
             cleaned_data['target_name'] = target_name
-        forward = _clean_validator_sequence(
-            cleaned_data.get('forward_primer'), 'forward primer', self
-        )
-        reverse = _clean_validator_sequence(
-            cleaned_data.get('reverse_primer'), 'reverse primer', self
-        )
-        if not forward:
-            self.add_error('forward_primer', 'A forward primer is required.')
-        if not reverse:
-            self.add_error('reverse_primer', 'A reverse primer is required.')
-        probe_sequence = _clean_validator_sequence(
-            cleaned_data.get('probe_sequence'), 'probe', self, required=False
-        )
-        cleaned_data['probe_sequence'] = probe_sequence
 
-        method = cleaned_data.get(
-            'probe_evaluation_method'
-        ) or 'percent_identity'
-        percent_identity = cleaned_data.get('probe_percent_identity')
-        max_differences = cleaned_data.get('probe_max_differences')
+        sample_name = canonicalize_primer_base_name(
+            cleaned_data.get('sample_name') or target_name
+        )
+        if not sample_name:
+            self.add_error('sample_name', _('Enter a valid sample name.'))
+        cleaned_data['sample_name'] = sample_name
 
-        if method not in ('percent_identity', 'max_differences'):
-            self.add_error(
-                'probe_evaluation_method',
-                'Select a valid probe evaluation method.'
+        for field_name, label in (
+            ('forward_primer', _('Forward primer')),
+            ('reverse_primer', _('Reverse primer')),
+        ):
+            sequence = _clean_validator_sequence(
+                cleaned_data.get(field_name), label, self
             )
-        elif probe_sequence and method == 'percent_identity':
-            if percent_identity is None:
-                self.add_error(
-                    'probe_percent_identity',
-                    'Enter the minimum accepted probe percent identity.'
-                )
-        elif probe_sequence and method == 'max_differences':
-            if max_differences is None:
-                self.add_error(
-                    'probe_max_differences',
-                    'Enter the maximum accepted number of total differences.'
-                )
+            if not sequence:
+                self.add_error(field_name, _('This field is required.'))
+            cleaned_data[field_name] = sequence
+
+        probe = _clean_validator_sequence(
+            cleaned_data.get('probe_sequence'),
+            _('Probe'),
+            self,
+            required=False,
+        )
+        cleaned_data['probe_sequence'] = probe
+        method = (
+            cleaned_data.get('probe_evaluation_method') or 'percent_identity'
+        )
+        if (
+            probe
+            and method == 'percent_identity'
+            and (cleaned_data.get('probe_percent_identity') is None)
+        ):
+            self.add_error(
+                'probe_percent_identity',
+                _('Enter the minimum probe percent identity.'),
+            )
+        if (
+            probe
+            and method == 'max_differences'
+            and (cleaned_data.get('probe_max_differences') is None)
+        ):
+            self.add_error(
+                'probe_max_differences',
+                _('Enter the maximum probe differences.'),
+            )
 
         gene_sequence = (cleaned_data.get('gene_sequence') or '').strip()
-        if gene_sequence and '>' in gene_sequence:
+        if gene_sequence.startswith('>'):
             try:
-                gene_records = list(SeqIO.parse(
-                    StringIO(gene_sequence), 'fasta'
-                ))
-            except Exception:
-                gene_records = []
-            if not gene_records:
-                self.add_error('gene_sequence', 'Enter a valid gene FASTA sequence.')
-            for gene_record in gene_records:
-                _clean_validator_sequence(
-                    str(gene_record.seq), 'gene sequence', self, required=True
+                records = list(SeqIO.parse(StringIO(gene_sequence), 'fasta'))
+            except (ValueError, TypeError):
+                records = []
+            if not records:
+                self.add_error(
+                    'gene_sequence', _('Enter a valid FASTA sequence.')
                 )
+            for record in records:
+                sequence = str(record.seq).upper()
+                if not sequence or not all(
+                    char in 'ACGTN' for char in sequence
+                ):
+                    self.add_error(
+                        'gene_sequence',
+                        _('Gene sequences may contain only A, C, G, T, or N.'),
+                    )
         elif gene_sequence:
-            _clean_validator_sequence(
-                gene_sequence, 'gene sequence', self, required=False
-            )
-        reference_fasta = cleaned_data.get('reference_fasta')
-        if reference_fasta:
-            _validate_gene_fasta(reference_fasta, self)
+            _clean_validator_sequence(gene_sequence, _('Gene sequence'), self)
+        cleaned_data['gene_sequence'] = gene_sequence
+        fasta_file = cleaned_data.get('reference_fasta')
+        if fasta_file:
+            _validate_gene_fasta(fasta_file, self)
         return cleaned_data
 
 
 def _validate_gene_fasta(fasta_file, form):
-    """Validate one target's uploaded gene-reference FASTA."""
+    """Validate an uploaded target FASTA without consuming its file handle."""
     try:
         fasta_file.seek(0)
         contents = fasta_file.read()
         if isinstance(contents, bytes):
             contents = contents.decode('utf-8')
         records = list(SeqIO.parse(StringIO(contents), 'fasta'))
-    except Exception:
-        form.add_error('reference_fasta', 'Upload a valid UTF-8 FASTA file.')
+    except (UnicodeDecodeError, ValueError, TypeError):
+        form.add_error(
+            'reference_fasta', _('Upload a valid UTF-8 FASTA file.')
+        )
         return
     finally:
         try:
             fasta_file.seek(0)
-        except (AttributeError, IOError, OSError):
+        except (AttributeError, OSError):
             pass
     if not records:
-        form.add_error('reference_fasta', 'The FASTA file contains no records.')
+        form.add_error(
+            'reference_fasta', _('The FASTA file contains no records.')
+        )
         return
     identifiers = set()
     for record in records:
+        sequence = str(record.seq).upper()
         if not record.id or record.id in identifiers:
             form.add_error(
                 'reference_fasta',
-                'FASTA record identifiers must be unique within a target.'
+                _('FASTA record identifiers must be unique.'),
             )
-            continue
         identifiers.add(record.id)
-        sequence = str(record.seq).upper()
         if not sequence or not all(char in 'ACGTN' for char in sequence):
             form.add_error(
                 'reference_fasta',
-                'FASTA sequences may contain only A, C, G, T, or N.'
+                _('FASTA sequences may contain only A, C, G, T, or N.'),
             )
 
 
 def _clean_validator_sequence(value, label, form, required=True):
-    """Normalize and validate a DNA sequence entered in the form."""
+    """Normalize a target sequence and add a form error for illegal bases."""
     sequence = ''.join((value or '').split()).upper()
     if not sequence and not required:
-        return sequence
+        return ''
     if sequence and not all(char in 'ACGTN' for char in sequence):
         form.add_error(
             None,
-            '{0} may contain only A, C, G, T, or N.'.format(label),
+            format_lazy(
+                _('{0} may contain only A, C, G, T, or N.'),
+                label,
+            ),
         )
     return sequence
 
 
 def canonicalize_primer_base_name(value):
-    """
-    Normalize a primer base name for FASTA identifiers.
+    """Normalize a target name to letters, digits, and underscores.
 
-    The direction suffix is added separately by the caller.
+    Args:
+        value: User-provided target name.
+
+    Returns:
+        The canonical target name, or an empty string if no valid characters
+        remain.
     """
-    name = str(value or "").strip()
-    name = name.replace(" ", "_").replace("-", "_")
-    name = re.sub(r"[^A-Za-z0-9_]", "_", name)
-    name = re.sub(r"_+", "_", name).strip("_")
-    return name
+    name = str(value or '').strip()
+    name = name.replace(' ', '_').replace('-', '_')
+    name = re.sub(r'[^A-Za-z0-9_]', '_', name)
+    return re.sub(r'_+', '_', name).strip('_')
 
 
 class ValidatorTargetFormSet(forms.BaseFormSet):
-    """Validate sample consistency and target uniqueness."""
+    """Ensure target names are unique and sample-level rules are applicable."""
 
     def clean(self):
+        """Reject duplicate targets and invalid sample-level logic."""
         super().clean()
-
         if any(self.errors):
             return
-
         seen_targets = set()
+        sample_targets = {}
         for form in self.forms:
-            cleaned_data = getattr(form, 'cleaned_data', None)
-            if not cleaned_data or cleaned_data.get('DELETE'):
+            row = getattr(form, 'cleaned_data', None)
+            if not row or row.get('DELETE'):
                 continue
-
-            target_name = canonicalize_primer_base_name(
-                cleaned_data.get('target_name')
-            ).lower()
-
-            if not target_name:
-                continue
-
-            if target_name in seen_targets:
-                form.add_error('target_name', 'Target names must be unique.')
-            seen_targets.add(target_name)
-        if getattr(self, 'classification_rule', '') == 'salmonella':
-            classification_targets = set(('inva', 'stn'))
-            if not classification_targets.intersection(seen_targets):
-                raise forms.ValidationError(
-                    'The Salmonella classification rule requires at least '
-                    'one of these targets: inva, stn.'
+            target = row.get('target_name', '').lower()
+            sample = row.get('sample_name', '').lower()
+            if target in seen_targets:
+                form.add_error(
+                    'target_name', _('Target names must be unique.')
                 )
-        if (
-            getattr(self, 'logic', '') in ('AND', 'OR') and
-            len(seen_targets) < 2
+            seen_targets.add(target)
+            sample_targets.setdefault(sample, set()).add(target)
+        classification_rule = getattr(self, 'classification_rule', '')
+        if classification_rule == 'salmonella' and any(
+            not {'inva', 'stn'}.intersection(targets)
+            for targets in sample_targets.values()
         ):
             raise forms.ValidationError(
-                'The selected logic rule requires at least two targets.'
+                _('Each Salmonella sample requires an invA or stn target.')
             )
+        if getattr(self, 'logic', '') in ('AND', 'OR'):
+            if any(len(targets) < 2 for targets in sample_targets.values()):
+                raise forms.ValidationError(
+                    _(
+                        'The selected logic requires at least two targets per '
+                        'sample.'
+                    )
+                )
 
 
 ValidatorTargetFormSetFactory = forms.formset_factory(
     ValidatorTargetForm,
     formset=ValidatorTargetFormSet,
     extra=0,
+    can_delete=True,
     min_num=1,
     validate_min=True,
 )
-
-
-# Compatibility aliases for callers using the historical form names.
-PrimerVerifierForm = VerifierForm
-PrimerValidatorForm = ValidatorForm

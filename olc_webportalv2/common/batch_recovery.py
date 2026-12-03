@@ -4,10 +4,10 @@
 
 import logging
 
-import azure.batch.models as batchmodels
 from django.conf import settings
 from django.core.cache import cache
 
+from olc_webportalv2.common.batch_client import BatchServiceError
 
 logger = logging.getLogger(__name__)
 
@@ -22,11 +22,19 @@ DEFAULT_RETRYABLE_RESIZE_CODES = (
 
 
 def batch_pool_id_from_job_id(job_id):
-    """Return the conventional pool ID for a FoodPort Batch job."""
-    if job_id.endswith("-job"):
-        return "{0}-pool".format(job_id[:-4])
+    """Return the pool ID conventionally paired with a Batch job.
 
-    return "{0}-pool".format(job_id)
+    Args:
+        job_id: Identifier of the Batch job.
+
+    Returns:
+        The corresponding pool identifier.
+
+    """
+    if job_id.endswith("-job"):
+        return f"{job_id[:-4]}-pool"
+
+    return f"{job_id}-pool"
 
 
 def _batch_resize_error_details(pool):
@@ -77,7 +85,7 @@ def retry_failed_pool_resize(
     target_dedicated_nodes=1,
     target_low_priority_nodes=0,
     retry_interval_seconds=None,
-    retryable_codes=None
+    retryable_codes=None,
 ):
     """Retry a failed zero-node Azure Batch pool resize.
 
@@ -87,6 +95,7 @@ def retry_failed_pool_resize(
 
     Returns:
         dict: A structured result describing the action taken.
+
     """
     if retry_interval_seconds is None:
         retry_interval_seconds = getattr(
@@ -106,7 +115,7 @@ def retry_failed_pool_resize(
 
     try:
         pool = batch_client.pool.get(pool_id=pool_id)
-    except Exception as exc:
+    except BatchServiceError as exc:
         message = str(exc).lower()
 
         if "does not exist" in message or "not found" in message:
@@ -176,7 +185,7 @@ def retry_failed_pool_resize(
 
         return result
 
-    cache_key = "batch-resize-retry:{0}".format(pool_id)
+    cache_key = f"batch-resize-retry:{pool_id}"
 
     retry_permitted = cache.add(
         cache_key,
@@ -192,12 +201,10 @@ def retry_failed_pool_resize(
     try:
         batch_client.pool.resize(
             pool_id=pool_id,
-            pool_resize_parameter=batchmodels.PoolResizeParameter(
-                target_dedicated_nodes=(target_dedicated_nodes),
-                target_low_priority_nodes=(target_low_priority_nodes),
-            ),
+            target_dedicated_nodes=target_dedicated_nodes,
+            target_low_priority_nodes=target_low_priority_nodes,
         )
-    except Exception as exc:
+    except BatchServiceError as exc:
         cache.delete(cache_key)
 
         logger.exception(
@@ -224,22 +231,3 @@ def retry_failed_pool_resize(
     )
 
     return result
-
-
-def _batch_task_exit_codes(*, batch_client, batch_job_name):
-    """Return Batch task IDs and exit codes."""
-    results = []
-
-    for cloud_task in batch_client.task.list(batch_job_name):
-        execution_info = cloud_task.execution_info
-
-        results.append(
-            {
-                "task_id": cloud_task.id,
-                "exit_code": (
-                    execution_info.exit_code if execution_info is not None else None
-                ),
-            }
-        )
-
-    return results

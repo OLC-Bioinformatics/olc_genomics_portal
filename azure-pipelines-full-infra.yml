@@ -39,6 +39,12 @@ parameters:
 variables:
 - name: DEPLOY_ENVIRONMENT
   value: ${{ parameters.deployEnvironment }}
+- ${{ if eq(parameters.deployEnvironment, 'dev') }}:
+  - name: DJANGO_DEBUG
+    value: 'True'
+- ${{ if eq(parameters.deployEnvironment, 'prod') }}:
+  - name: DJANGO_DEBUG
+    value: 'False'
 - ${{ if eq(parameters.deployEnvironment, 'prod') }}:
   - name: DJANGO_SERVER_NAME
     value: 'foodport-dev.cloud-nuage.inspection.gc.ca'
@@ -530,6 +536,8 @@ stages:
 
 - stage: DeployPortal
   displayName: 'Deploy portal'
+  variables:
+  - group: FoodPort-Dev-Portal-Secrets
   dependsOn: BootstrapRemoteVm
   condition: and(succeeded(), ne(${{ parameters.validateManagedDevOpsPool }}, true))
   jobs:
@@ -600,17 +608,70 @@ stages:
         tar -C "$(Build.SourcesDirectory)" -cf - . | ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -p "${TARGET_SSH_PORT}" "${TARGET_SSH_USER}@${TARGET_HOST}" "tar -C '$REMOTE_DIR' -xvf -"
         scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -P "${TARGET_SSH_PORT}" "$(sshKey.secureFilePath)" "${TARGET_SSH_USER}@${TARGET_HOST}:/tmp/portal_ssh_key"
 
+        if [ -z "${RAG_TRUSTED_SERVICE_TOKEN:-}" ] || \
+           [ "$RAG_TRUSTED_SERVICE_TOKEN" = '$(RAG_TRUSTED_SERVICE_TOKEN)' ]; then
+          echo 'RAG_TRUSTED_SERVICE_TOKEN is missing; verify the variable group and pipeline authorization.' >&2
+          exit 1
+        fi
+        if [[ "$RAG_TRUSTED_SERVICE_TOKEN" == *$'\n'* || \
+              "$RAG_TRUSTED_SERVICE_TOKEN" == *$'\r'* ]]; then
+          echo 'RAG_TRUSTED_SERVICE_TOKEN must be a single-line value.' >&2
+          exit 1
+        fi
+        secret_dir="$(mktemp -d)"
+        chmod 700 "$secret_dir"
+        printf '%s' "$RAG_TRUSTED_SERVICE_TOKEN" > "$secret_dir/rag_token"
+        chmod 600 "$secret_dir/rag_token"
+        remote_secret_dir=''
+        cleanup_rag_secret() {
+          if ! rm -rf -- "$secret_dir"; then
+            echo 'WARNING: Could not remove the local temporary RAG token file.' >&2
+          fi
+          if [ -n "$remote_secret_dir" ]; then
+            ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -i "$(sshKey.secureFilePath)" -p "${TARGET_SSH_PORT}" \
+              "${TARGET_SSH_USER}@${TARGET_HOST}" \
+              "rm -rf -- '$remote_secret_dir'" || true
+          fi
+        }
+        trap cleanup_rag_secret EXIT
+        remote_secret_dir="$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          -i "$(sshKey.secureFilePath)" -p "${TARGET_SSH_PORT}" \
+          "${TARGET_SSH_USER}@${TARGET_HOST}" \
+          'umask 077; mktemp -d /tmp/foodport-rag-secret.XXXXXX')"
+        scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          -i "$(sshKey.secureFilePath)" -P "${TARGET_SSH_PORT}" \
+          "$secret_dir/rag_token" \
+          "${TARGET_SSH_USER}@${TARGET_HOST}:${remote_secret_dir}/rag_token"
+
         safe_REMOTE_DIR=$(printf '%q' "$REMOTE_DIR")
         safe_TARGET_HOST=$(printf '%q' "${TARGET_HOST:-}")
+        safe_DJANGO_DEBUG=$(printf '%q' "${DJANGO_DEBUG:-}")
+        safe_NANOPORE_IMAGE=$(printf '%q' "${NANOPORE_IMAGE:-}")
+        safe_NANOPORE_NODE_AGENT_SKU=$(printf '%q' "${NANOPORE_NODE_AGENT_SKU:-}")
+        safe_REMOTE_SECRET_DIR=$(printf '%q' "$remote_secret_dir")
 
         ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -p "${TARGET_SSH_PORT}" "${TARGET_SSH_USER}@${TARGET_HOST}" \
-          "REMOTE_DIR=$safe_REMOTE_DIR TARGET_HOST=$safe_TARGET_HOST bash -s" <<'EOF'
+          "REMOTE_DIR=$safe_REMOTE_DIR TARGET_HOST=$safe_TARGET_HOST DJANGO_DEBUG=$safe_DJANGO_DEBUG NANOPORE_IMAGE=$safe_NANOPORE_IMAGE NANOPORE_NODE_AGENT_SKU=$safe_NANOPORE_NODE_AGENT_SKU REMOTE_SECRET_DIR=$safe_REMOTE_SECRET_DIR bash -s" <<'EOF'
           set -euo pipefail
           umask 077
 
+          rag_token_file="$REMOTE_SECRET_DIR/rag_token"
+          if [ ! -f "$rag_token_file" ]; then
+            echo 'Staged RAG trusted-service token is missing.' >&2
+            exit 1
+          fi
+          RAG_TRUSTED_SERVICE_TOKEN="$(cat "$rag_token_file")"
+          rm -f -- "$rag_token_file"
+          rmdir -- "$REMOTE_SECRET_DIR"
+          if [ -z "$RAG_TRUSTED_SERVICE_TOKEN" ]; then
+            echo 'Staged RAG trusted-service token is empty.' >&2
+            exit 1
+          fi
+
           AZURE_CONFIG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/foodport-azure-cli.XXXXXX")"
           export AZURE_CONFIG_DIR
-          trap 'rm -rf -- "$AZURE_CONFIG_DIR"' EXIT
+          trap 'rm -rf -- "$AZURE_CONFIG_DIR" "$REMOTE_SECRET_DIR"' EXIT
           mkdir -p "$AZURE_CONFIG_DIR"
           az login --identity --allow-no-subscriptions --output none
 
@@ -619,8 +680,35 @@ stages:
           dotenv_file="$REMOTE_DIR/.env"
           : > "$env_file"
           : > "$dotenv_file"
+          case "$DJANGO_DEBUG" in
+            True|False) ;;
+            *)
+              echo "DJANGO_DEBUG must be True or False" >&2
+              exit 1
+              ;;
+          esac
+          printf '%s=%s\n' DJANGO_DEBUG "$DJANGO_DEBUG" >> "$env_file"
+          printf '%s=%s\n' DJANGO_DEBUG "$DJANGO_DEBUG" >> "$dotenv_file"
           printf '%s=%s\n' MICROSOFT_AUTH_ENABLED False >> "$env_file"
           printf '%s=%s\n' MICROSOFT_AUTH_ENABLED False >> "$dotenv_file"
+          printf 'RAG_TRUSTED_SERVICE_TOKEN=%s\n' "$RAG_TRUSTED_SERVICE_TOKEN" >> "$env_file"
+          unset RAG_TRUSTED_SERVICE_TOKEN
+          write_optional_setting() {
+            name="$1"
+            value="$2"
+            if [ "$value" = "\$($name)" ]; then
+              value=''
+            fi
+            if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+              echo "$name must be a single-line value" >&2
+              exit 1
+            fi
+            if [ -n "$value" ]; then
+              printf '%s=%s\n' "$name" "$value" >> "$env_file"
+            fi
+          }
+          write_optional_setting NANOPORE_IMAGE "$NANOPORE_IMAGE"
+          write_optional_setting NANOPORE_NODE_AGENT_SKU "$NANOPORE_NODE_AGENT_SKU"
           django_allowed_hosts="0.0.0.0,localhost,127.0.0.1,$TARGET_HOST"
           printf '%s=%s\n' DJANGO_ALLOWED_HOSTS "$django_allowed_hosts" >> "$env_file"
           printf '%s=%s\n' DJANGO_ALLOWED_HOSTS "$django_allowed_hosts" >> "$dotenv_file"
@@ -748,8 +836,28 @@ stages:
           python3 "$REMOTE_DIR/remote_deploy_env.py"
           cd "$REMOTE_DIR"
 
+          export FOODPORT_UID="$(id -u)"
+          export FOODPORT_GID="$(id -g)"
+          if [ "$FOODPORT_UID" -eq 0 ] || [ "$FOODPORT_GID" -eq 0 ]; then
+            echo 'ERROR: portal containers must run with a non-root deployment UID and GID.' >&2
+            exit 1
+          fi
+          mkdir -p sequences staticfiles olc_webportalv2/media
+          for writable_dir in staticfiles olc_webportalv2/media; do
+            if [ ! -w "$writable_dir" ] || [ ! -x "$writable_dir" ]; then
+              echo "ERROR: $REMOTE_DIR/$writable_dir must be writable by UID:GID $FOODPORT_UID:$FOODPORT_GID. Review its ownership; deployment will not change existing data ownership." >&2
+              exit 1
+            fi
+          done
+          if [ ! -r sequences ] || [ ! -x sequences ]; then
+            echo "ERROR: $REMOTE_DIR/sequences must be readable by UID:GID $FOODPORT_UID:$FOODPORT_GID." >&2
+            exit 1
+          fi
+
           if command -v docker >/dev/null 2>&1; then
-            rm -f celerybeat-schedule.db celerybeat.pid
+            docker compose build
+            docker compose run --rm --no-deps web \
+              python -c "import os, tempfile; paths=('/data/web/staticfiles', '/data/web/olc_webportalv2/media'); assert os.geteuid() != 0 and os.getegid() != 0; assert all(os.access(path, os.W_OK | os.X_OK) for path in paths); assert os.access('/sequences', os.R_OK | os.X_OK); [tempfile.TemporaryDirectory(dir=path).cleanup() for path in paths]"
             docker compose down
             docker compose up -d
             docker compose exec -T web python -c "import requests; response = requests.get('https://pypi.org/simple/pip/', timeout=20); response.raise_for_status(); print('Web container TLS check passed')"
@@ -758,10 +866,12 @@ stages:
 
           if sudo -n true 2>/dev/null; then
             sudo -n env PATH="$PATH" docker compose version || true
-            sudo rm -f celerybeat-schedule.db celerybeat.pid
-            sudo env PATH="$PATH" docker compose down || true
-            sudo env PATH="$PATH" docker compose up -d
-            sudo env PATH="$PATH" docker compose exec -T web python -c "import requests; response = requests.get('https://pypi.org/simple/pip/', timeout=20); response.raise_for_status(); print('Web container TLS check passed')"
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose build
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose run --rm --no-deps web \
+              python -c "import os, tempfile; paths=('/data/web/staticfiles', '/data/web/olc_webportalv2/media'); assert os.geteuid() != 0 and os.getegid() != 0; assert all(os.access(path, os.W_OK | os.X_OK) for path in paths); assert os.access('/sequences', os.R_OK | os.X_OK); [tempfile.TemporaryDirectory(dir=path).cleanup() for path in paths]"
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose down || true
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose up -d
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose exec -T web python -c "import requests; response = requests.get('https://pypi.org/simple/pip/', timeout=20); response.raise_for_status(); print('Web container TLS check passed')"
             exit 0
           fi
 
@@ -775,3 +885,8 @@ stages:
           exit 1
         EOF
       displayName: 'Deploy portal on target VM'
+      env:
+        DJANGO_DEBUG: $(DJANGO_DEBUG)
+        RAG_TRUSTED_SERVICE_TOKEN: $(RAG_TRUSTED_SERVICE_TOKEN)
+        NANOPORE_IMAGE: $(NANOPORE_IMAGE)
+        NANOPORE_NODE_AGENT_SKU: $(NANOPORE_NODE_AGENT_SKU)

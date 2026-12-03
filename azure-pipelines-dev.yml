@@ -37,6 +37,12 @@ parameters:
 variables:
 - name: DEPLOY_ENVIRONMENT
   value: ${{ parameters.deployEnvironment }}
+- ${{ if eq(parameters.deployEnvironment, 'dev') }}:
+  - name: DJANGO_DEBUG
+    value: 'True'
+- ${{ if eq(parameters.deployEnvironment, 'prod') }}:
+  - name: DJANGO_DEBUG
+    value: 'False'
 - ${{ if eq(parameters.deployEnvironment, 'prod') }}:
   - name: DJANGO_SERVER_NAME
     value: 'foodport-dev.cloud-nuage.inspection.gc.ca'
@@ -696,6 +702,7 @@ stages:
             "FOODPORT_DJANGO_SECRET_KEY_BASE",
             "REDMINE_DB_PASSWORD",
             "RAG_DB_PASSWORD",
+            "RAG_TRUSTED_SERVICE_TOKEN",
             "AZURE_ACCOUNT_NAME",
             "AZURE_ACCOUNT_KEY",
             "BATCH_ACCOUNT_NAME",
@@ -760,6 +767,18 @@ stages:
             "EMAIL_HOST_USER",
             "EMAIL_HOST_PASSWORD",
         )
+        optional_entra_names = (
+            "ENTRA_API_AUDIENCE",
+            "ENTRA_API_SCOPE",
+            "ENTRA_ISSUER",
+            "ENTRA_JWKS_URI",
+            "ENTRA_DESKTOP_CLIENT_ID",
+            "ENTRA_DESKTOP_ALLOWED_OBJECT_IDS",
+            "ENTRA_DESKTOP_ALLOWED_EMAIL_DOMAINS",
+            "ENTRA_DESKTOP_AUTO_CREATE_USERS",
+            "FOODPORT_DESKTOP_TOKEN_TTL_SECONDS",
+        )
+        optional_batch_names = ("NANOPORE_IMAGE", "NANOPORE_NODE_AGENT_SKU")
 
         if os.environ.get("FOODPORT_SECRET_VARIABLES_READY", "").lower() != "true":
             raise SystemExit(
@@ -801,24 +820,44 @@ stages:
         for name in secret_names:
             if "\n" in os.environ[name] or "\r" in os.environ[name]:
                 raise SystemExit(f"{name} must be a single-line value.")
+        for name in optional_entra_names + optional_batch_names:
+            value = os.environ.get(name, "")
+            if "\n" in value or "\r" in value:
+                raise SystemExit(f"{name} must be a single-line value.")
 
         output_dir = Path(sys.argv[1])
         target_host = sys.argv[2]
+        django_debug = os.environ["DJANGO_DEBUG"]
+        if django_debug not in {"True", "False"}:
+            raise SystemExit("DJANGO_DEBUG must be True or False.")
         env_lines = [
-            "MICROSOFT_AUTH_ENABLED=False",
+            "MICROSOFT_AUTH_ENABLED=True",
+            f"DJANGO_DEBUG={django_debug}",
             f"DJANGO_ALLOWED_HOSTS=0.0.0.0,localhost,127.0.0.1,{target_host}",
         ]
         env_lines.extend(
             f"{env_file_names.get(name, name)}={os.environ[name]}"
             for name in secret_names
         )
+        env_lines.extend(
+            f"{name}={os.environ[name]}"
+            for name in optional_batch_names
+            if os.environ.get(name) and os.environ[name] != f"$({name})"
+        )
         (output_dir / "env").write_text("\n".join(env_lines) + "\n", encoding="utf-8")
 
         dotenv_lines = [
-            "MICROSOFT_AUTH_ENABLED=False",
+            "MICROSOFT_AUTH_ENABLED=True",
+            f"DJANGO_DEBUG={django_debug}",
             f"DJANGO_ALLOWED_HOSTS=0.0.0.0,localhost,127.0.0.1,{target_host}",
         ]
         dotenv_lines.extend(f"{name}={os.environ[name]}" for name in dotenv_names)
+        dotenv_lines.extend(
+            f"{name}={os.environ[name]}"
+            for name in optional_entra_names
+            if os.environ.get(name)
+            and os.environ[name] != f"$({name})"
+        )
         dotenv_lines.extend(("FLOWER_USER=", "FLOWER_PASSWORD="))
         (output_dir / ".env").write_text(
             "\n".join(dotenv_lines) + "\n", encoding="utf-8"
@@ -887,9 +926,27 @@ stages:
           fi
           echo "Deploying dev branch commit $checked_out_commit"
 
-          # Nginx serves these public assets as www-data; the deployment umask is 077.
+          # Nginx serves these public assets as www-data; restore access after checkout.
           find olc_webportalv2/static/css olc_webportalv2/static/js -type d -exec chmod a+rx {} +
           find olc_webportalv2/static/css olc_webportalv2/static/js -type f -exec chmod a+r {} +
+
+          export FOODPORT_UID="$(id -u)"
+          export FOODPORT_GID="$(id -g)"
+          if [ "$FOODPORT_UID" -eq 0 ] || [ "$FOODPORT_GID" -eq 0 ]; then
+            echo 'ERROR: portal containers must run with a non-root deployment UID and GID.' >&2
+            exit 1
+          fi
+          mkdir -p sequences staticfiles olc_webportalv2/media
+          for writable_dir in staticfiles olc_webportalv2/media; do
+            if [ ! -w "$writable_dir" ] || [ ! -x "$writable_dir" ]; then
+              echo "ERROR: $REMOTE_DIR/$writable_dir must be writable by UID:GID $FOODPORT_UID:$FOODPORT_GID. Review its ownership; deployment will not change existing data ownership." >&2
+              exit 1
+            fi
+          done
+          if [ ! -r sequences ] || [ ! -x sequences ]; then
+            echo "ERROR: $REMOTE_DIR/sequences must be readable by UID:GID $FOODPORT_UID:$FOODPORT_GID." >&2
+            exit 1
+          fi
 
           python3 "$REMOTE_DIR/remote_deploy_env.py"
 
@@ -926,7 +983,7 @@ stages:
             || [ "$(cat "$requirements_hash_file")" != "$requirements_hash" ]; then
             echo "Installing Python dependencies into 'foodport' environment"
             "$CONDA_BIN" run -n foodport python -m pip install --disable-pip-version-check --upgrade pip
-            "$CONDA_BIN" run -n foodport python -m pip install --disable-pip-version-check --upgrade -r "$REMOTE_DIR/requirements/base.txt"
+            "$CONDA_BIN" run -n foodport python -m pip install --disable-pip-version-check --upgrade --require-hashes -r "$REMOTE_DIR/requirements/base.txt"
             printf '%s\n' "$requirements_hash" > "${requirements_hash_file}.tmp"
             mv "${requirements_hash_file}.tmp" "$requirements_hash_file"
           else
@@ -936,7 +993,9 @@ stages:
           "$CONDA_BIN" run -n foodport python -c "import requests; response = requests.get('https://pypi.org/simple/pip/', timeout=20); response.raise_for_status(); print('Conda Requests TLS check passed')"
 
           if command -v docker >/dev/null 2>&1; then
-            rm -f celerybeat-schedule.db celerybeat.pid
+            docker compose build
+            docker compose run --rm --no-deps web \
+              python -c "import os, tempfile; paths=('/data/web/staticfiles', '/data/web/olc_webportalv2/media'); assert os.geteuid() != 0 and os.getegid() != 0; assert all(os.access(path, os.W_OK | os.X_OK) for path in paths); assert os.access('/sequences', os.R_OK | os.X_OK); [tempfile.TemporaryDirectory(dir=path).cleanup() for path in paths]"
             docker compose down
             docker compose up -d
             docker compose exec -T web python -c "import requests; response = requests.get('https://pypi.org/simple/pip/', timeout=20); response.raise_for_status(); print('Web container TLS check passed')"
@@ -945,10 +1004,12 @@ stages:
 
           if sudo -n true 2>/dev/null; then
             sudo -n env PATH="$PATH" docker compose version || true
-            sudo rm -f celerybeat-schedule.db celerybeat.pid
-            sudo env PATH="$PATH" docker compose down || true
-            sudo env PATH="$PATH" docker compose up -d
-            sudo env PATH="$PATH" docker compose exec -T web python -c "import requests; response = requests.get('https://pypi.org/simple/pip/', timeout=20); response.raise_for_status(); print('Web container TLS check passed')"
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose build
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose run --rm --no-deps web \
+              python -c "import os, tempfile; paths=('/data/web/staticfiles', '/data/web/olc_webportalv2/media'); assert os.geteuid() != 0 and os.getegid() != 0; assert all(os.access(path, os.W_OK | os.X_OK) for path in paths); assert os.access('/sequences', os.R_OK | os.X_OK); [tempfile.TemporaryDirectory(dir=path).cleanup() for path in paths]"
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose down || true
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose up -d
+            sudo env PATH="$PATH" FOODPORT_UID="$FOODPORT_UID" FOODPORT_GID="$FOODPORT_GID" docker compose exec -T web python -c "import requests; response = requests.get('https://pypi.org/simple/pip/', timeout=20); response.raise_for_status(); print('Web container TLS check passed')"
             exit 0
           fi
 
@@ -965,10 +1026,12 @@ stages:
       displayName: 'Deploy portal on dev VM'
       env:
         FOODPORT_SECRET_VARIABLES_READY: $(FOODPORT_SECRET_VARIABLES_READY)
+        DJANGO_DEBUG: $(DJANGO_DEBUG)
         FOODPORT_DJANGO_SECRET_KEY: $(foodport_django_secret_key)
         FOODPORT_DJANGO_SECRET_KEY_BASE: $(foodport_django_secret_key_base)
         REDMINE_DB_PASSWORD: $(REDMINE_DB_PASSWORD)
         RAG_DB_PASSWORD: $(RAG_DB_PASSWORD)
+        RAG_TRUSTED_SERVICE_TOKEN: $(RAG_TRUSTED_SERVICE_TOKEN)
         AZURE_ACCOUNT_NAME: $(AZURE_ACCOUNT_NAME)
         AZURE_ACCOUNT_KEY: $(AZURE_ACCOUNT_KEY)
         BATCH_ACCOUNT_NAME: $(BATCH_ACCOUNT_NAME)
@@ -981,12 +1044,23 @@ stages:
         AMPLISEQ_NODE_AGENT_SKU: $(AMPLISEQ_NODE_AGENT_SKU)
         COWSNPHR_IMAGE: $(COWSNPHR_IMAGE)
         COWSNPHR_NODE_AGENT_SKU: $(COWSNPHR_NODE_AGENT_SKU)
+        NANOPORE_IMAGE: $(NANOPORE_IMAGE)
+        NANOPORE_NODE_AGENT_SKU: $(NANOPORE_NODE_AGENT_SKU)
         AD_APP_ID: $(AD_APP_ID)
         AD_APP_SECRET_ID: $(AD_APP_SECRET_ID)
         AD_APP_SECRET: $(AD_APP_SECRET)
         ENTRA_ID_CLIENT_ID: $(ENTRA_ID_CLIENT_ID)
         ENTRA_ID_CLIENT_SECRET: $(ENTRA_ID_CLIENT_SECRET)
         ENTRA_TENANT_ID: $(ENTRA_TENANT_ID)
+        ENTRA_API_AUDIENCE: $(ENTRA_API_AUDIENCE)
+        ENTRA_API_SCOPE: $(ENTRA_API_SCOPE)
+        ENTRA_ISSUER: $(ENTRA_ISSUER)
+        ENTRA_JWKS_URI: $(ENTRA_JWKS_URI)
+        ENTRA_DESKTOP_CLIENT_ID: $(ENTRA_DESKTOP_CLIENT_ID)
+        ENTRA_DESKTOP_ALLOWED_OBJECT_IDS: $(ENTRA_DESKTOP_ALLOWED_OBJECT_IDS)
+        ENTRA_DESKTOP_ALLOWED_EMAIL_DOMAINS: $(ENTRA_DESKTOP_ALLOWED_EMAIL_DOMAINS)
+        ENTRA_DESKTOP_AUTO_CREATE_USERS: $(ENTRA_DESKTOP_AUTO_CREATE_USERS)
+        FOODPORT_DESKTOP_TOKEN_TTL_SECONDS: $(FOODPORT_DESKTOP_TOKEN_TTL_SECONDS)
         REDMINE_DEFAULT_FROM: $(REDMINE_DEFAULT_FROM)
         EMAIL_HOST_USER: $(EMAIL_HOST_USER)
         EMAIL_HOST_PASSWORD: $(EMAIL_HOST_PASSWORD)

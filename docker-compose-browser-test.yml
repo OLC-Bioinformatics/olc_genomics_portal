@@ -1,0 +1,45 @@
+services:
+  selenium:
+    image: selenium/standalone-firefox:157.0-geckodriver-0.37-grid-4.52.0-20261101
+    shm_size: 2gb
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS http://localhost:4444/status | grep -Eq '"ready":[[:space:]]*true'
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  static-nginx:
+    image: nginx:stable
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+    volumes:
+      - ./nginx/browser-test-static.conf:/etc/nginx/conf.d/default.conf:ro
+      - browser-test-staticfiles:/data/web/staticfiles:ro
+
+  test-runner:
+    depends_on:
+      selenium:
+        condition: service_healthy
+      static-nginx:
+        condition: service_healthy
+    environment:
+      FOODPORT_SELENIUM_URL: http://selenium:4444
+      FOODPORT_STATIC_ASSET_BASE_URL: http://static-nginx
+    command:
+      - /bin/bash
+      - -lc
+      - >-
+        python manage.py collectstatic --noinput --clear &&
+        pytest -q --tb=short
+        olc_webportalv2/primer_finder/test_browser_ui.py
+        config/test_static_asset_http.py
+    volumes:
+      - browser-test-staticfiles:/data/web/staticfiles
+
+volumes:
+  browser-test-staticfiles:
