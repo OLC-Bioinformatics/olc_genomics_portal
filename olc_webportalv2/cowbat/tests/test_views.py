@@ -43,6 +43,30 @@ class SampleTestCase(TestCase):
                 )
             )
 
+    def test_assembly_home_lists_merge_runs_after_descending_regular_runs(self):
+        self.client.login(username="TestUser", password="password")
+        expected_order = [
+            "999999-sequencing",
+            "100000-sequencing",
+            "999999-merge",
+            "100000-merge",
+        ]
+        for run_name in expected_order:
+            SequencingRun.objects.create(run_name=run_name)
+
+        response = self.client.get(reverse("cowbat:assembly_home"))
+
+        self.assertEqual(response.status_code, 200)
+        displayed_names = [
+            run.run_name for run in response.context["sequencing_runs"]
+        ]
+        self.assertEqual(
+            [run_name for run_name in displayed_names if run_name in expected_order],
+            expected_order,
+        )
+        self.assertContains(response, 'data-order="1' + expected_order[0] + '"')
+        self.assertContains(response, 'data-order="0' + expected_order[2] + '"')
+
     def test_cowbat_processing_login_required(self):
         resp = self.client.get(
             reverse(

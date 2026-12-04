@@ -24,7 +24,7 @@
       <tbody>
       {% for sequencing_run in sequencing_runs %}
         <tr style="text-align:center">
-          <td>{{ sequencing_run.run_name }}</td>
+          <td data-order="{{ sequencing_run.merge_sort_rank }}{{ sequencing_run.run_name }}">{{ sequencing_run.run_name }}</td>
           {% if sequencing_run.status == 'Complete' %}
              <td><a href="{% url 'cowbat:cowbat_processing' sequencing_run_pk=sequencing_run.pk %}" class="btn btn-success w-100" role="button">{% trans "Complete"%} <i class="fas fa-check-circle"></i></a></td>
           {% elif sequencing_run.status == 'Processing' %}
