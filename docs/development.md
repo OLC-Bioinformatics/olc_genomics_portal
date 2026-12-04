@@ -80,5 +80,17 @@ with a pull request; `main` requires a passing `Foodport-CI` check. The
 `foodport` branch is reserved for production-VM hotfix validation. Bring any
 hotfix back to `dev` and `main` so it is not lost in later promotions.
 
+To enable the repository's local guard against committing directly on `main`,
+run this once in each clone:
+
+```bash
+git config --local core.hooksPath .githooks
+```
+
+The hook is tracked, but Git does not automatically enable repository hooks
+from a clone. It also rejects commits from detached `HEAD`; it is a local
+accident-prevention measure, while GitHub branch protection remains the
+authoritative remote safeguard.
+
 For pipeline operation and deployment-specific configuration, see the
 [deployment guide](deployment.md).
