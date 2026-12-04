@@ -19,6 +19,7 @@ LOCK_CONTENT = (
     '#\n'
     'example-package==1.0 --hash=sha256:abc123\n'
     '    # via -r base.in\n'
+    '    #   -r requirements.in\n'
 )
 
 
@@ -65,6 +66,7 @@ class CompilePythonRequirementsTests(unittest.TestCase):
                 '#\n'
                 f'{compiled_package} --hash=sha256:abc123\n'
                 '    # via -r requirements/base.in\n'
+                '    #   -r ../batch/requirements.in\n'
                 'Dry-run, so nothing updated.\n'
                 'LOCK\n',
                 encoding='utf-8',

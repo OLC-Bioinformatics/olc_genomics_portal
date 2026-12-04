@@ -42,9 +42,9 @@ compile_requirements() {
             printing && /^Dry-run, so nothing updated\.$/ { exit }
             printing { print }
         ' "$compiler_output" > "$preview_file"
-        sed -E 's@(^[[:space:]]*#.*-r )(requirements|batch|storage|rag)/@\1@' \
+        sed -E 's@(^[[:space:]]*#.*-r )([^ ]*/)*([^/ ]+)@\1\3@' \
             "$output_file" > "$normalized_output"
-        sed -E 's@(^[[:space:]]*#.*-r )(requirements|batch|storage|rag)/@\1@' \
+        sed -E 's@(^[[:space:]]*#.*-r )([^ ]*/)*([^/ ]+)@\1\3@' \
             "$preview_file" > "$compiler_output"
         if ! cmp -s "$normalized_output" "$compiler_output"; then
             diff -u "$normalized_output" "$compiler_output" || true
