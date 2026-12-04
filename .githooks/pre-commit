@@ -1,0 +1,12 @@
+#!/bin/sh
+
+branch=$(git symbolic-ref --quiet --short HEAD) || {
+  echo "Commit blocked: HEAD is detached. Switch to a branch before committing." >&2
+  exit 1
+}
+
+if [ "$branch" = "main" ]; then
+  echo "Commit blocked on main. Create a feature branch first, for example:" >&2
+  echo "  git switch -c fix/<short-description>" >&2
+  exit 1
+fi
