@@ -258,12 +258,11 @@ class RunCowbatBatchTests(TestCase):
         self, storage_client_factory, isdir
     ):
         run = self.create_run()
-        storage_client_factory.return_value.list_objects.return_value = [
-            mock.Mock(name="SEQ-1_R1.fastq"),
-        ]
-        storage_client_factory.return_value.list_objects.return_value[
-            0
-        ].name = "SEQ-1_R1.fastq"
+        blobs = [mock.Mock()]
+        blobs[0].name = "SEQ-1_R1.fastq"
+        storage_client_factory.return_value.iter_objects.return_value = iter(
+            blobs
+        )
 
         run_cowbat_batch.run(run.pk)
 
@@ -279,16 +278,12 @@ class RunCowbatBatchTests(TestCase):
         self, nextseq_run, blob_service_class, isdir
     ):
         run = self.create_run(nextseq=True)
-        blob_service_class.return_value.list_objects.return_value = [
-            mock.Mock(name="SEQ-1_R1.fastq"),
-            mock.Mock(name="SEQ-1_R2.fastq"),
-        ]
-        blob_service_class.return_value.list_objects.return_value[
-            0
-        ].name = "SEQ-1_R1.fastq"
-        blob_service_class.return_value.list_objects.return_value[
-            1
-        ].name = "SEQ-1_R2.fastq"
+        blobs = [mock.Mock(), mock.Mock()]
+        blobs[0].name = "SEQ-1_R1.fastq"
+        blobs[1].name = "SEQ-1_R2.fastq"
+        blob_service_class.return_value.iter_objects.return_value = iter(
+            blobs
+        )
 
         run_cowbat_batch.run(run.pk)
 
@@ -311,16 +306,12 @@ class RunCowbatBatchTests(TestCase):
         self, submit_batch, blob_service_class, isdir
     ):
         run = self.create_run()
-        blob_service_class.return_value.list_objects.return_value = [
-            mock.Mock(name="SEQ-1_R1.fastq"),
-            mock.Mock(name="SEQ-1_R2.fastq"),
-        ]
-        blob_service_class.return_value.list_objects.return_value[
-            0
-        ].name = "SEQ-1_R1.fastq"
-        blob_service_class.return_value.list_objects.return_value[
-            1
-        ].name = "SEQ-1_R2.fastq"
+        blobs = [mock.Mock(), mock.Mock()]
+        blobs[0].name = "SEQ-1_R1.fastq"
+        blobs[1].name = "SEQ-1_R2.fastq"
+        blob_service_class.return_value.iter_objects.return_value = iter(
+            blobs
+        )
 
         run_cowbat_batch.run(run.pk)
 
@@ -427,6 +418,14 @@ class RunCowbatBatchTests(TestCase):
             max_samples=40,
         )
 
+        expected_groups = [
+            [f"SAMPLE-{sample:03d}" for sample in range(start, start + 32)]
+            for start in (0, 32, 64)
+        ]
+        self.assertEqual(
+            [result[index] for index in sorted(result)],
+            expected_groups,
+        )
         self.assertEqual(
             [len(result[index]) for index in sorted(result)],
             [32, 32, 32],
@@ -1256,14 +1255,12 @@ class RunCowbatBatchTests(TestCase):
             "SampleSheet.csv",
             "unrelated.txt",
         ]
-        blob_service_class.return_value.list_objects.return_value = [
-            mock.Mock(name=blob_name) for blob_name in blob_names
-        ]
-        for blob, blob_name in zip(
-            blob_service_class.return_value.list_objects.return_value,
-            blob_names,
-        ):
+        blobs = [mock.Mock() for _ in blob_names]
+        for blob, blob_name in zip(blobs, blob_names):
             blob.name = blob_name
+        blob_service_class.return_value.iter_objects.return_value = iter(
+            blobs
+        )
         generate_link.return_value = "https://example.test/run.zip"
 
         cowbat_cleanup.run(run.pk)
@@ -1340,7 +1337,7 @@ class RunCowbatBatchTests(TestCase):
                 blob = mock.Mock()
                 blob.name = name
                 blobs.append(blob)
-            storage.list_objects.return_value = blobs
+            storage.iter_objects.return_value = iter(blobs)
             storage.list_containers.return_value = []
 
             cowbat_cleanup.run(run.pk)

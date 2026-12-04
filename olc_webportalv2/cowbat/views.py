@@ -15,7 +15,16 @@ from django.contrib import messages
 
 # Django-related imports
 from django.contrib.auth.decorators import login_required
-from django.db.models import Q
+from django.db.models import (
+    Case,
+    Exists,
+    IntegerField,
+    OuterRef,
+    Q,
+    Value,
+    When,
+)
+from django.db.models.functions import Concat
 from django.http import HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.translation import gettext_lazy as _
@@ -269,9 +278,29 @@ def assembly_home(request):
         request: Incoming HTTP request.
 
     """
-    sequencing_runs = SequencingRun.objects.only(
-        "pk", "run_name", "status", "download_link"
-    ).order_by("-run_name", "-pk")
+    child_runs = SequencingRun.objects.filter(
+        run_name=Concat(OuterRef("run_name"), Value("-1")),
+        nextseq=True,
+    )
+    sequencing_runs = (
+        SequencingRun.objects.only(
+            "pk",
+            "run_name",
+            "status",
+            "download_link",
+            "percent_complete",
+        )
+        .annotate(
+            merge_sort_rank=Case(
+                When(run_name__iendswith="-merge", then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            ),
+            has_subruns=Exists(child_runs),
+        )
+        .exclude(nextseq=True, has_subruns=True)
+        .order_by("-merge_sort_rank", "-run_name", "-pk")
+    )
     sequencing_runs = paginate_queryset(
         sequencing_runs, request.GET.get("page")
     )

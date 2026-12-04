@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.test import TestCase
 from django.urls import reverse
 
@@ -42,6 +44,63 @@ class SampleTestCase(TestCase):
                     run.get_deferred_fields()
                 )
             )
+
+    def test_assembly_home_lists_merge_runs_after_descending_regular_runs(self):
+        self.client.login(username="TestUser", password="password")
+        expected_order = [
+            "999999-sequencing",
+            "100000-sequencing",
+            "999999-merge",
+            "100000-merge",
+        ]
+        for run_name in expected_order:
+            SequencingRun.objects.create(run_name=run_name)
+
+        response = self.client.get(reverse("cowbat:assembly_home"))
+
+        self.assertEqual(response.status_code, 200)
+        displayed_names = [
+            run.run_name for run in response.context["sequencing_runs"]
+        ]
+        self.assertEqual(
+            [run_name for run_name in displayed_names if run_name in expected_order],
+            expected_order,
+        )
+        self.assertContains(response, 'data-order="1' + expected_order[0] + '"')
+        self.assertContains(response, 'data-order="0' + expected_order[2] + '"')
+
+    def test_assembly_home_shows_available_progress_percentage(self):
+        self.client.login(username="TestUser", password="password")
+        SequencingRun.objects.create(
+            run_name="261202-vl00772",
+            status="Processing",
+            percent_complete=Decimal("67.25"),
+        )
+
+        response = self.client.get(reverse("cowbat:assembly_home"))
+
+        self.assertContains(response, "67%")
+
+    def test_assembly_home_hides_split_parent_and_keeps_subruns_visible(self):
+        self.client.login(username="TestUser", password="password")
+        parent = SequencingRun.objects.create(
+            run_name="261201-vl00772",
+            status="Processing",
+            nextseq=True,
+        )
+        subrun = SequencingRun.objects.create(
+            run_name="261201-vl00772-1",
+            status="Complete",
+            nextseq=True,
+        )
+
+        response = self.client.get(reverse("cowbat:assembly_home"))
+
+        displayed_names = {
+            run.run_name for run in response.context["sequencing_runs"]
+        }
+        self.assertNotIn(parent.run_name, displayed_names)
+        self.assertIn(subrun.run_name, displayed_names)
 
     def test_cowbat_processing_login_required(self):
         resp = self.client.get(

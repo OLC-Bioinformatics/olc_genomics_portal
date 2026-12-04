@@ -261,9 +261,8 @@ class FileLocate:
         # List all the files in each of the containers that match the provided
         # expression
         for container in containers:
-            blobs = blob_client.list_objects(container.name)
             # Iterate through all the files in the container
-            for blob_file in blobs:
+            for blob_file in blob_client.iter_objects(container.name):
                 # Store the file name and path in a variable
                 filename = blob_file.name
                 # Initialise a variable to track whether this file is a match

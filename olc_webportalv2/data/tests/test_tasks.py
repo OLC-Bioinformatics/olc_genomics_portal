@@ -24,9 +24,9 @@ class RawDataTaskTests(TestCase):
         )
         storage = SimpleNamespace(
             list_containers=lambda: [SimpleNamespace(name='230101-a')],
-            list_objects=lambda _container: [
-                SimpleNamespace(name='2015-SEQ-0711_R1.fastq.gz')
-            ],
+            iter_objects=lambda _container, prefix=None: iter(
+                [SimpleNamespace(name='2015-SEQ-0711_R1.fastq.gz')]
+            ),
             download_file=lambda *_args: None,
             ensure_container=lambda *_args: None,
             upload_file=lambda *_args: None,
@@ -64,10 +64,12 @@ class RawDataTaskTests(TestCase):
                 SimpleNamespace(name='230101-a'),
                 SimpleNamespace(name='230101-b-output'),
             ],
-            list_objects=lambda _container: [
-                SimpleNamespace(name='2015-SEQ-0711_R1.fastq.gz'),
-                SimpleNamespace(name='unrelated.txt'),
-            ],
+            iter_objects=lambda _container, prefix=None: iter(
+                [
+                    SimpleNamespace(name='2015-SEQ-0711_R1.fastq.gz'),
+                    SimpleNamespace(name='unrelated.txt'),
+                ]
+            ),
             download_file=lambda *_args: None,
             ensure_container=lambda *_args: None,
             upload_file=lambda *_args: None,
@@ -107,10 +109,12 @@ class AssembledDataTaskTests(TestCase):
     def test_matching_fastas_are_archived_and_request_is_completed(self):
         data_request = self.create_request(['2015-SEQ-0711'])
         storage = SimpleNamespace(
-            list_objects=lambda _container: [
-                SimpleNamespace(name='2015-SEQ-0711.fasta'),
-                SimpleNamespace(name='2015-SEQ-0712.fasta.gz'),
-            ],
+            iter_objects=lambda _container, prefix=None: iter(
+                [
+                    SimpleNamespace(name='2015-SEQ-0711.fasta'),
+                    SimpleNamespace(name='2015-SEQ-0712.fasta.gz'),
+                ]
+            ),
             download_file=Mock(),
             ensure_container=lambda *_args: None,
             upload_file=lambda *_args: None,
