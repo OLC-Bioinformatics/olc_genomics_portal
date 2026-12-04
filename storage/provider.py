@@ -73,6 +73,20 @@ class AzureStorageProvider:
         except ResourceNotFoundError as exc:
             raise StorageNotFoundError(container) from exc
 
+    def list_objects_page(self, container, prefix=None, continuation_token=None):
+        container_client = self.client.get_container_client(container)
+        try:
+            pager = container_client.list_blobs(
+                name_starts_with=prefix
+            ).by_page(continuation_token=continuation_token)
+            page = next(pager, ())
+            return {
+                "items": [self._object_record(blob) for blob in page],
+                "next_token": pager.continuation_token,
+            }
+        except ResourceNotFoundError as exc:
+            raise StorageNotFoundError(container) from exc
+
     def get_object(self, container, name):
         blob_client = self.client.get_blob_client(container=container, blob=name)
         try:

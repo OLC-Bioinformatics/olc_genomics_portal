@@ -250,6 +250,28 @@ class CowbatUploadStateTests(TestCase):
         self.assertEqual(seqids, ["SAMPLE"])
         self.assertEqual(errors, [])
 
+    def test_validate_research_files_accepts_nextseq_sample_sheet(self):
+        storage = mock.Mock()
+        storage.download_blob.side_effect = lambda container, name, path: open(
+            path, "w"
+        ).write(
+            "[Header]\nIEMFileVersion,5\n"
+            "[BCLConvert_Data]\n"
+            "Sample_ID,Sample_Name,index,index2\n"
+            "SAMPLE,Sample,ACGT,TGCA\n"
+            "[BCLConvert_Settings]\nAdapterRead1,AAAA\n"
+        )
+        files = [
+            "SAMPLE_S1_L001_R1_001.fastq.gz",
+            "SAMPLE_S1_L001_R2_001.fastq.gz",
+            "SampleSheet.csv",
+        ]
+
+        seqids, errors = validate_research_files(storage, "run", files)
+
+        self.assertEqual(seqids, ["SAMPLE"])
+        self.assertEqual(errors, [])
+
 
 class CowbatWorkflowTests(TestCase):
     def setUp(self):

@@ -13,6 +13,7 @@ import os
 import posixpath
 import shlex
 import shutil
+import tempfile
 from io import StringIO
 from typing import Any, Tuple
 
@@ -1168,7 +1169,7 @@ def _cleanup_blob_container(
         container_name (str): The name of the container.
     """
     # Iterate through the blobs in the container
-    for blob in blob_client.list_objects(container_name):
+    for blob in blob_client.iter_objects(container_name):
         if blob.name.endswith(('.fasta', '.zip')):
             blob_client.delete_object(container_name, blob.name)
 
@@ -1310,10 +1311,11 @@ def _prepare_validator_analysis(*, validator_request_pk):
 
 def _upload_validator_gene_targets(*, container_name, request):
     """Normalize pasted/uploaded target references for GeneSeekr."""
-    records = []
     seen = set()
+    record_count = 0
 
-    def add_record(header, sequence):
+    def add_record(output, header, sequence):
+        nonlocal record_count
         sequence = ''.join(str(sequence or '').split()).upper()
         header = str(header or '').strip().lstrip('>')
         if not header or not sequence:
@@ -1333,56 +1335,73 @@ def _upload_validator_gene_targets(*, container_name, request):
             unique_id = f'{identifier}__{suffix}'
             suffix += 1
         seen.add(unique_id)
-        records.append((unique_id, sequence))
+        output.write(f'>{unique_id}\n{sequence}\n')
+        record_count += 1
 
     targets = ValidatorTarget.objects.filter(
         sample__validator_request=request
+    ).only(
+        'name',
+        'gene_sequence',
+        'reference_fasta',
+        'sample__name',
     ).select_related('sample')
-    for target in targets:
-        prefix = f'{target.sample.name}__{target.name}'
-        pasted = (target.gene_sequence or '').strip()
-        if pasted:
-            if pasted.startswith('>'):
-                parsed = list(SeqIO.parse(StringIO(pasted), 'fasta'))
-                if not parsed:
-                    raise ValueError(
-                        f'Unable to parse FASTA for target {target.name}.'
-                    )
-                for record in parsed:
-                    add_record(f'{prefix}__{record.id}', str(record.seq))
-            else:
-                add_record(prefix, pasted)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        query_path = os.path.join(temp_dir, 'query.fasta')
+        with open(query_path, 'w', encoding='utf-8') as output:
+            for target in targets.iterator(chunk_size=100):
+                prefix = f'{target.sample.name}__{target.name}'
+                pasted = (target.gene_sequence or '').strip()
+                if pasted:
+                    if pasted.startswith('>'):
+                        parsed_any = False
+                        for record in SeqIO.parse(StringIO(pasted), 'fasta'):
+                            parsed_any = True
+                            add_record(
+                                output,
+                                f'{prefix}__{record.id}',
+                                str(record.seq),
+                            )
+                        if not parsed_any:
+                            raise ValueError(
+                                f'Unable to parse FASTA for target '
+                                f'{target.name}.'
+                            )
+                    else:
+                        add_record(output, prefix, pasted)
 
-        reference_fasta = target.reference_fasta
-        if reference_fasta:
-            try:
-                reference_fasta.open('rb')
-                contents = reference_fasta.read()
-                if isinstance(contents, bytes):
-                    contents = contents.decode('utf-8')
-            except (OSError, UnicodeDecodeError) as exc:
-                raise ValueError(
-                    f'Unable to read FASTA for target {target.name}: {exc}'
-                ) from exc
-            finally:
-                reference_fasta.close()
-            parsed = list(SeqIO.parse(StringIO(contents), 'fasta'))
-            if not parsed:
-                raise ValueError(
-                    f'Uploaded FASTA for target {target.name} '
-                    'contains no records.'
-                )
-            for record in parsed:
-                add_record(f'{prefix}__{record.id}', str(record.seq))
+                reference_fasta = target.reference_fasta
+                if reference_fasta:
+                    try:
+                        with reference_fasta.open('r') as source:
+                            parsed_any = False
+                            for record in SeqIO.parse(source, 'fasta'):
+                                parsed_any = True
+                                add_record(
+                                    output,
+                                    f'{prefix}__{record.id}',
+                                    str(record.seq),
+                                )
+                    except (OSError, UnicodeDecodeError) as exc:
+                        raise ValueError(
+                            f'Unable to read FASTA for target '
+                            f'{target.name}: {exc}'
+                        ) from exc
+                    if not parsed_any:
+                        raise ValueError(
+                            f'Uploaded FASTA for target {target.name} '
+                            'contains no records.'
+                        )
 
-    if not records:
-        return False
-    contents = ''.join(f'>{name}\n{seq}\n' for name, seq in records)
-    storage = get_storage_client()
-    storage.ensure_container(container_name)
-    storage.upload_bytes(
-        container_name, 'targets/query.fasta', contents.encode('utf-8')
-    )
+        if not record_count:
+            return False
+        storage = get_storage_client()
+        storage.ensure_container(container_name)
+        storage.upload_file(
+            container_name,
+            'targets/query.fasta',
+            query_path,
+        )
     return True
 
 

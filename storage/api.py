@@ -120,7 +120,18 @@ def create_app(provider=None, token=None):
         prefix = request.args.get("prefix")
         if prefix:
             _validate_name(prefix, "prefix")
-        items = app.config["STORAGE_PROVIDER"].list_objects(container, prefix)
+        storage = app.config["STORAGE_PROVIDER"]
+        if request.args.get("paginated") == "1":
+            return jsonify(
+                storage.list_objects_page(
+                    container,
+                    prefix=prefix,
+                    continuation_token=request.args.get(
+                        "continuation_token"
+                    ),
+                )
+            )
+        items = storage.list_objects(container, prefix)
         return jsonify({"items": items})
 
     @app.route(

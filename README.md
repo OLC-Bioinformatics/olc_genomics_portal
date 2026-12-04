@@ -52,6 +52,20 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml down
 See the [developer guide](docs/development.md) for prerequisites, service
 responsibilities, health checks, and safe local-development practices.
 
+## Git hooks
+
+To prevent accidental commits on `main`, enable the tracked pre-commit hook
+once in each clone:
+
+```bash
+git config --local core.hooksPath .githooks
+```
+
+Git does not automatically enable hooks from a clone. The hook blocks commits
+on `main` and detached `HEAD`; GitHub branch protection remains the remote
+safeguard. See the [developer guide](docs/development.md) for the branch
+workflow.
+
 ## Tests
 
 Run the default Django suite with its isolated PostgreSQL test database:

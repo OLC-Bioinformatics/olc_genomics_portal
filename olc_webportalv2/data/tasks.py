@@ -44,20 +44,22 @@ def get_assembled_data(data_request_pk: int) -> None:
         container_name = 'processed-data'
         logger.info('Connecting to storage for request %s', data_request_pk)
         blob_client = get_storage_client()
-        blob_files = blob_client.list_objects(container_name)
-        blob_filename_list = [
-            blob.name[:-6]
-            for blob in blob_files
-            if blob.name.endswith('.fasta')
-        ]
+        requested_seqids = set(data_request.seqids)
+        found_seqids = set()
+        for blob in blob_client.iter_objects(container_name):
+            if not blob.name.endswith('.fasta'):
+                continue
+            seqid = blob.name[:-6]
+            if seqid not in requested_seqids:
+                continue
+            blob_client.download_file(
+                container_name,
+                blob.name,
+                os.path.join(data_dir, seqid + '.fasta'),
+            )
+            found_seqids.add(seqid)
         for seqid in data_request.seqids:
-            if seqid in blob_filename_list:
-                blob_client.download_file(
-                    container_name,
-                    seqid + '.fasta',
-                    os.path.join(data_dir, seqid + '.fasta'),
-                )
-            else:
+            if seqid not in found_seqids:
                 data_request.missing_seqids.append(seqid)
         logger.info('Creating FASTA archive for request %s', data_request_pk)
         shutil.make_archive(data_dir, 'zip', data_dir)
@@ -107,7 +109,8 @@ def get_raw_data(data_request_pk: int) -> None:
             os.makedirs(data_dir)
         blob_client = get_storage_client()
         containers = blob_client.list_containers()
-        fastq_dict = {}
+        requested_seqids = set(data_request.seqids)
+        found_seqids = set()
         file_hits = set()
         missing_seqids = []
         for container in containers:
@@ -115,38 +118,24 @@ def get_raw_data(data_request_pk: int) -> None:
                 re.match(r'\d{6}-[a-z0-9]', container.name)
                 and '-output' not in container.name
             ):
-                blob_files = blob_client.list_objects(container.name)
-                for blob_file in blob_files:
+                for blob_file in blob_client.iter_objects(container.name):
                     match = re.search(
                         r'(\d{4}-[A-Z0-9]{3,5}-\d{4}).+\.fastq\.gz$',
                         blob_file.name,
                     )
                     if match:
                         base_seqid = match.group(1)
-                        if base_seqid in data_request.seqids:
-                            if base_seqid not in fastq_dict:
-                                fastq_dict[base_seqid] = {}
+                        if base_seqid in requested_seqids:
+                            found_seqids.add(base_seqid)
                             if blob_file.name not in file_hits:
                                 file_hits.add(blob_file.name)
-                                if (
-                                    container.name
-                                    not in fastq_dict[base_seqid]
-                                ):
-                                    fastq_dict[base_seqid][container.name] = []
-                                fastq_dict[base_seqid][container.name].append(
-                                    blob_file.name
+                                blob_client.download_file(
+                                    container.name,
+                                    blob_file.name,
+                                    os.path.join(data_dir, blob_file.name),
                                 )
         for seqid in data_request.seqids:
-            try:
-                fastq_files = fastq_dict[seqid]
-                for container_name, fastqs_list in fastq_files.items():
-                    for fastq in fastqs_list:
-                        blob_client.download_file(
-                            container_name,
-                            fastq,
-                            os.path.join(data_dir, fastq),
-                        )
-            except KeyError:
+            if seqid not in found_seqids:
                 missing_seqids.append(seqid)
         logger.info('Creating FASTQ archive for request %s', data_request_pk)
         shutil.make_archive(data_dir, 'zip', data_dir)

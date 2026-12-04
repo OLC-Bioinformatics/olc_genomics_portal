@@ -15,6 +15,7 @@ from olc_webportalv2.cowbat.tasks import (
 )
 from olc_webportalv2.geneseekr.tasks import (
     _create_benchmark_download,
+    _load_metadata_seqids,
     run_amr_summary,
     run_mash,
     run_prokka,
@@ -56,15 +57,22 @@ class GeneSeekrWorkflowTests(TestCase):
             password='password',
         )
 
+    def test_metadata_seqids_are_loaded_without_model_instances(self):
+        self.assertEqual(
+            _load_metadata_seqids(),
+            {'2015-SEQ-0711', '2015-SEQ-0712'},
+        )
+
     def test_download_container_skips_directory_marker_objects(self):
         storage = mock.Mock()
-        storage.list_objects.return_value = [
+        items = [
             SimpleNamespace(name='sequences/isolate'),
             SimpleNamespace(name='sequences/isolate/input.fasta'),
             SimpleNamespace(name='sequences/reports/amr_summary.csv'),
             SimpleNamespace(name='empty.txt'),
             SimpleNamespace(name='empty-folder/'),
         ]
+        storage.iter_objects.side_effect = [iter(items), iter(items)]
 
         with tempfile.TemporaryDirectory() as output_dir:
             download_container(storage, 'amrsummary-test', output_dir)

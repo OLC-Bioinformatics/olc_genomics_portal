@@ -147,6 +147,25 @@ class StorageClient:
         )
         return [self._object(item) for item in response.json()["items"]]
 
+    def iter_objects(self, container, prefix=None):
+        """Yield objects from a container one Storage API page at a time."""
+        path = (
+            f"/v1/containers/{quote(container, safe='')}/objects"
+        )
+        continuation_token = None
+        while True:
+            params = {"paginated": "1"}
+            if prefix:
+                params["prefix"] = prefix
+            if continuation_token:
+                params["continuation_token"] = continuation_token
+            response = self._request("GET", path, params=params)
+            page = response.json()
+            yield from (self._object(item) for item in page["items"])
+            continuation_token = page.get("next_token")
+            if not continuation_token:
+                return
+
     def get_object(self, container, name):
         """Fetch metadata for an object.
 

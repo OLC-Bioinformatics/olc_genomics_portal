@@ -376,14 +376,12 @@ def download_results(ampliseq: AmpliSeqRequest):
     blob_service = get_storage_client()
 
     # List all blobs in the container
-    blobs = blob_service.list_objects(ampliseq.container_name)
-
     # Boolean to track if any blobs were found for the results directory
     results_found = False
 
     # Iterate through the blobs and download those that are in the results
     # directory
-    for blob in blobs:
+    for blob in blob_service.iter_objects(ampliseq.container_name):
         # Check if the blob is in the results directory
         if (
             "/".join(pathlib.Path(blob.name).parts[0:2])

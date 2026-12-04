@@ -321,7 +321,7 @@ class COWSNPhRDatabaseTaskTests(DjangoTestCase):
             container_name='cowsnphr-run',
         )
         storage = Mock()
-        storage.list_objects.return_value = [
+        storage.iter_objects.side_effect = lambda _container, prefix=None: iter([
             SimpleNamespace(name=f'fastq/{folder}/report.txt')
             for folder in (
                 'alignments',
@@ -331,7 +331,8 @@ class COWSNPhRDatabaseTaskTests(DjangoTestCase):
                 'vcf_files',
                 'unrelated',
             )
-        ]
+            if prefix is None or f'fastq/{folder}/'.startswith(prefix)
+        ])
 
         with (
             patch(
