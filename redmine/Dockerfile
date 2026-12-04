@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM redmine:6.1.2
+FROM redmine:7.0.3
 
 # Install git, CA certificates, and build tools so the plugin and native gems can be installed.
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates build-essential \
