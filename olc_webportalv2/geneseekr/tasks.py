@@ -45,6 +45,14 @@ from olc_webportalv2.metadata.models import SequenceData
 logger = logging.getLogger(__name__)
 
 
+def _load_metadata_seqids():
+    return set(
+        SequenceData.objects.values_list("seqid", flat=True).iterator(
+            chunk_size=2000
+        )
+    )
+
+
 def _cleanup_neighbor_work_files(work_dir: str) -> None:
     """Remove local working files for a completed or failed request."""
     for path, cleanup in (
@@ -634,9 +642,7 @@ def run_nearest_neighbors(nearest_neighbor_pk):
     try:
         if not os.path.isdir(work_dir):
             os.makedirs(work_dir)
-        seqids_in_metadata = list()
-        for sequence_data in SequenceData.objects.filter():
-            seqids_in_metadata.append(sequence_data.seqid)
+        seqids_in_metadata = _load_metadata_seqids()
         # Download the requested sequence from blob storage.
         blob_client = get_storage_client()
         seqid = nearest_neighbor_request.seqid or ''

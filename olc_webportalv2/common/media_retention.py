@@ -146,7 +146,7 @@ def build_media_roots(existing_container_names=None, media_root=None):
         add_root(current_name, current_name)
         add_root(f"primer-verifier-{request.pk}", f"primer-verifier-{request.pk}")
 
-    for request in ValidatorRequest.objects.prefetch_related(
+    for request in ValidatorRequest.objects.only("pk").prefetch_related(
         "samples"
     ).iterator(chunk_size=200):
         current_name = request.container_namer()

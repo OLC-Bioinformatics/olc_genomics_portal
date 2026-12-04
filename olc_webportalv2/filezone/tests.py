@@ -151,7 +151,7 @@ class FileZoneStorageTests(SimpleTestCase):
             last_modified='2026-11-18T15:55:13+00:00',
             content_md5=None,
         )
-        storage.list_objects.return_value = [blob]
+        storage.iter_objects.return_value = iter([blob])
         container = SimpleNamespace(name='run-1')
 
         files, ajax = FileLocate.locate_file(

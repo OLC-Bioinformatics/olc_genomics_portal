@@ -68,6 +68,37 @@ class StorageClientTests(unittest.TestCase):
         )
         self.assertEqual(call.kwargs["params"], {"prefix": "fastq/"})
 
+    def test_iter_objects_follows_storage_page_tokens(self):
+        first_page = {
+            "items": [{"name": "fastq/read-1.fastq.gz"}],
+            "next_token": "next-page",
+        }
+        second_page = {
+            "items": [{"name": "fastq/read-2.fastq.gz"}],
+            "next_token": None,
+        }
+        self.response.json.side_effect = [first_page, second_page]
+
+        objects = list(self.client.iter_objects("reads", prefix="fastq/"))
+
+        self.assertEqual(
+            [item.name for item in objects],
+            ["fastq/read-1.fastq.gz", "fastq/read-2.fastq.gz"],
+        )
+        calls = self.session.request.call_args_list
+        self.assertEqual(
+            calls[0].kwargs["params"],
+            {"paginated": "1", "prefix": "fastq/"},
+        )
+        self.assertEqual(
+            calls[1].kwargs["params"],
+            {
+                "paginated": "1",
+                "prefix": "fastq/",
+                "continuation_token": "next-page",
+            },
+        )
+
     def test_upload_bytes_preserves_content_and_metadata(self):
         self.response.json.return_value = {
             "name": "report.json",

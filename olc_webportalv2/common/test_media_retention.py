@@ -6,7 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from django.db import connection
 from django.test import TestCase as DjangoTestCase
+from django.test.utils import CaptureQueriesContext
 
 from olc_webportalv2.common.media_retention import (
     MediaRoot,
@@ -123,3 +125,21 @@ class MediaRootMappingTests(DjangoTestCase):
             )
 
         self.assertEqual(roots["run-123"], MediaRoot("run-123", "run-123"))
+
+    def test_validator_root_lookup_does_not_load_report_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with CaptureQueriesContext(connection) as queries:
+                build_media_roots(
+                    existing_container_names=set(),
+                    media_root=directory,
+                )
+
+        validator_query = next(
+            query["sql"].lower()
+            for query in queries
+            if "primer_finder_validatorrequest" in query["sql"].lower()
+        )
+        selected_columns = validator_query.split(" from ", maxsplit=1)[0]
+
+        self.assertIn('"primer_finder_validatorrequest"."id"', selected_columns)
+        self.assertNotIn("report", selected_columns)

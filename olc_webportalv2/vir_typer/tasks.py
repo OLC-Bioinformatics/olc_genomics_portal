@@ -11,7 +11,6 @@ from .models import (
     VirTyperAzureRequest,
     VirTyperFiles,
     VirTyperProject,
-    VirTyperRequest,
 )
 
 
@@ -60,21 +59,16 @@ def run_vir_typer(vir_typer_request_pk):
         vir_typer_request_pk: Primary key of the VirusTyper project.
 
     """
-    vir_typer_project = VirTyperProject.objects.get(pk=vir_typer_request_pk)
-    vir_typer_samples = list(
-        VirTyperRequest.objects.filter(project_name__pk=vir_typer_request_pk)
-    )
+    vir_typer_project = VirTyperProject.objects.only(
+        "pk", "project_name"
+    ).get(pk=vir_typer_request_pk)
     try:
         container_name = vir_typer_project.container_namer()
         run_folder = os.path.join("olc_webportalv2/media", container_name)
         os.makedirs(run_folder, exist_ok=True)
-        sequences = list()
-        for sample in vir_typer_samples:
-            vir_files = list(
-                VirTyperFiles.objects.filter(sample_name__pk=sample.pk)
-            )
-            for vir_file in vir_files:
-                sequences.append(vir_file.sequence_file)
+        sequences = VirTyperFiles.objects.filter(
+            sample_name__project_name_id=vir_typer_request_pk
+        ).values_list("sequence_file", flat=True).iterator(chunk_size=1000)
         batch_config_file = os.path.join(run_folder, "batch_config.txt")
         command = (
             "source $CONDA/activate /envs/virus_typer && "

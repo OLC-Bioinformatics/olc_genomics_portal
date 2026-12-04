@@ -192,11 +192,11 @@ class AmpliSeqTaskTests(TestCase):
         remove,
     ):
         storage = get_storage_client.return_value
-        storage.list_objects.return_value = [
+        storage.iter_objects.return_value = iter([
             SimpleNamespace(
                 name='ampliseq-test/results2/taxonomy/table.tsv'
             )
-        ]
+        ])
         storage.create_transfer_url.return_value = 'https://results'
 
         download_results(self.request)
@@ -218,7 +218,7 @@ class AmpliSeqTaskTests(TestCase):
     def test_missing_results_raise_instead_of_returning_a_link(
         self, get_storage_client, makedirs
     ):
-        get_storage_client.return_value.list_objects.return_value = []
+        get_storage_client.return_value.iter_objects.return_value = iter([])
 
         with self.assertRaises(FileNotFoundError):
             download_results(self.request)

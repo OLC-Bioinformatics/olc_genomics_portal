@@ -84,6 +84,12 @@ class PrimerValidatorTaskTests(TestCase):
             gene_sequence='>reference description\nac gt\n>reference\nNNnn\n'
         )
         storage = Mock()
+        uploaded_files = []
+        storage.upload_file.side_effect = (
+            lambda _container, _name, path: uploaded_files.append(
+                Path(path).read_bytes()
+            )
+        )
 
         with patch(
             'olc_webportalv2.primer_finder.tasks.get_storage_client',
@@ -96,13 +102,14 @@ class PrimerValidatorTaskTests(TestCase):
 
         self.assertTrue(uploaded)
         storage.ensure_container.assert_called_once_with('primer-validator-1')
-        storage.upload_bytes.assert_called_once_with(
-            'primer-validator-1',
-            'targets/query.fasta',
-            (
-                '>sample__invA__reference\nACGT\n'
-                '>sample__invA__reference__2\nNNNN\n'
-            ).encode('utf-8'),
+        storage.upload_file.assert_called_once()
+        expected_fasta = (
+            '>sample__invA__reference\nACGT\n'
+            '>sample__invA__reference__2\nNNNN\n'
+        ).encode('utf-8')
+        self.assertEqual(
+            uploaded_files,
+            [expected_fasta],
         )
 
     def test_gene_target_upload_rejects_invalid_bases_before_storage(self):
@@ -120,7 +127,7 @@ class PrimerValidatorTaskTests(TestCase):
                 )
 
         storage.ensure_container.assert_not_called()
-        storage.upload_bytes.assert_not_called()
+        storage.upload_file.assert_not_called()
 
     def test_gene_report_normalizes_json_and_tabular_column_variants(self):
         reports = _normalize_gene_reports(

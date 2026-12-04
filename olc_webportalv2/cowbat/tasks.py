@@ -115,14 +115,13 @@ def download_blob_to_path(
 
 
 def download_container(blob_service_client, container_name, output_dir):
-    items = blob_service_client.list_objects(container_name)
     directory_prefixes = set()
-    for item in items:
+    for item in blob_service_client.iter_objects(container_name):
         parts = item.name.rstrip('/').split('/')
         directory_prefixes.update(
             '/'.join(parts[:index]) for index in range(1, len(parts))
         )
-    for item in items:
+    for item in blob_service_client.iter_objects(container_name):
         if (
             item.name.endswith('/')
             or item.name.rstrip('/') in directory_prefixes
@@ -232,15 +231,21 @@ def run_cowbat_batch(
             os.makedirs(run_folder)
         container_name = sequencing_run.run_name.lower().replace("_", "-")
         blob_filenames = []
-        blobs = blob_service.list_objects(container_name)
-        for blob in blobs:
-            blob_filenames.append(blob.name)
-        all_files_present = True
-        for seqid in sequencing_run.seqids:
-            forward_reads = fnmatch.filter(blob_filenames, seqid + "*_R1*")
-            reverse_reads = fnmatch.filter(blob_filenames, seqid + "*_R2*")
-            if len(forward_reads) != 1 or len(reverse_reads) != 1:
-                all_files_present = False
+        read_counts = {
+            seqid: [0, 0] for seqid in sequencing_run.seqids
+        }
+        for blob in blob_service.iter_objects(container_name):
+            if sequencing_run.nextseq:
+                blob_filenames.append(blob.name)
+            for seqid, counts in read_counts.items():
+                if fnmatch.fnmatch(blob.name, seqid + "*_R1*"):
+                    counts[0] += 1
+                if fnmatch.fnmatch(blob.name, seqid + "*_R2*"):
+                    counts[1] += 1
+        all_files_present = all(
+            forward_count == 1 and reverse_count == 1
+            for forward_count, reverse_count in read_counts.values()
+        )
 
         if all_files_present is False:
             sequencing_run.status = "UploadError"
@@ -812,9 +817,17 @@ def no_sample_sheet(
 
     sub_runs = {i + 1: [] for i in range(num_sub_runs)}
 
-    for i, sample in enumerate(sorted(sample_names)):
-        sub_run_index = i % num_sub_runs
-        sub_runs[sub_run_index + 1].append(sample)
+    samples_per_sub_run, remainder = (
+        divmod(num_samples, num_sub_runs) if num_sub_runs else (0, 0)
+    )
+    samples = sorted(sample_names)
+    sample_index = 0
+    for sub_run_index in range(num_sub_runs):
+        group_size = samples_per_sub_run + (
+            1 if sub_run_index < remainder else 0
+        )
+        sub_runs[sub_run_index + 1] = samples[sample_index : sample_index + group_size]
+        sample_index += group_size
 
     for i, sub_run in sub_runs.items():
         sub_container_name = create_sub_container(
@@ -961,9 +974,9 @@ def cowbat_cleanup(sequencing_run_pk: int):
 
     # List all the things in the container - if it's a file in reports folder
     # or an assembly, download it.
-    blobs = blob_service.list_objects(container_name)
-    blob_filenames = [b.name for b in blobs]
-    for blob in blobs:
+    blob_filenames = []
+    for blob in blob_service.iter_objects(container_name):
+        blob_filenames.append(blob.name)
         if fnmatch.fnmatch(
             blob.name, os.path.join("BestAssemblies", "*.fasta")
         ):
@@ -2719,10 +2732,8 @@ def check_geneseekr_tasks():
 
                 blob_client = get_storage_client()
 
-                blobs = blob_client.list_objects(output_container)
-
                 # Iterate over each blob
-                for blob in blobs:
+                for blob in blob_client.iter_objects(output_container):
                     # If the blob is a CSV report, download it
                     if fnmatch.fnmatch(
                         blob.name,

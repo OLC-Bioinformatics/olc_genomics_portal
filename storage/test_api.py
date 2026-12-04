@@ -57,6 +57,31 @@ class StorageApiTests(unittest.TestCase):
         self.assertEqual(response.json["items"][0]["size"], 4)
         self.provider.list_objects.assert_called_once_with("reads", None)
 
+    def test_paginated_object_listing_uses_storage_continuation_token(self):
+        self.provider.list_objects_page.return_value = {
+            "items": [{"name": "sample.fastq"}],
+            "next_token": "next-page",
+        }
+
+        response = self.client.get(
+            "/v1/containers/reads/objects",
+            query_string={
+                "paginated": "1",
+                "prefix": "fastq/",
+                "continuation_token": "next-page",
+            },
+            headers=self.headers,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["next_token"], "next-page")
+        self.provider.list_objects_page.assert_called_once_with(
+            "reads",
+            prefix="fastq/",
+            continuation_token="next-page",
+        )
+        self.provider.list_objects.assert_not_called()
+
     def test_upload_and_download_transfer_data(self):
         upload = self.client.put(
             "/v1/containers/reads/objects/sample.fastq",
@@ -194,6 +219,49 @@ class StorageApiTests(unittest.TestCase):
                 )
 
         self.assertFalse(blob_client.upload_blob.call_args.kwargs["overwrite"])
+
+    def test_azure_provider_returns_one_object_page(self):
+        provider = AzureStorageProvider.__new__(AzureStorageProvider)
+        provider.client = Mock()
+        blob = SimpleNamespace(
+            name="sample.fastq",
+            size=4,
+            last_modified=None,
+            etag=None,
+            content_md5=None,
+            content_settings=SimpleNamespace(content_type=None),
+        )
+
+        class FakePager:
+            continuation_token = "next-page"
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                if hasattr(self, "returned"):
+                    raise StopIteration
+                self.returned = True
+                return iter([blob])
+
+        pager = FakePager()
+        container = provider.client.get_container_client.return_value
+        container.list_blobs.return_value.by_page.return_value = pager
+
+        page = provider.list_objects_page(
+            "reads",
+            prefix="fastq/",
+            continuation_token="previous-page",
+        )
+
+        self.assertEqual(page["items"][0]["name"], "sample.fastq")
+        self.assertEqual(page["next_token"], "next-page")
+        container.list_blobs.assert_called_once_with(
+            name_starts_with="fastq/"
+        )
+        container.list_blobs.return_value.by_page.assert_called_once_with(
+            continuation_token="previous-page"
+        )
 
     def test_reject_invalid_names_and_expiry(self):
         invalid_name = self.client.get(

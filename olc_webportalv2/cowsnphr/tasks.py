@@ -108,14 +108,13 @@ def container_sanity(container_name: str) -> tuple[bool, bool, str]:
     # Create a client for listing blobs in the container
     blob_client = get_storage_client()
     # List all the blobs in the container
-    blobs = blob_client.list_objects(container_name)
     # Create variables to store whether the query files, the reference genome,
     # and the optional mask file are present
     fastq = False
     ref = False
     mask = ""
     # Check for all required inputs in a single pass.
-    for blob in blobs:
+    for blob in blob_client.iter_objects(container_name):
         if fnmatch.fnmatch(blob.name, os.path.join("fastq", "*.fastq.gz")):
             fastq = True
         if fnmatch.fnmatch(blob.name, os.path.join("ref", "*.fasta")):
@@ -787,7 +786,6 @@ def download_folders(cowsnphr):
     )
     os.makedirs(local_folder, exist_ok=True)
     # List all the blobs in the container
-    blobs = blob_client.list_objects(output_container)
     # Store the names of the desired folders in a list
     desired_folders = [
         "alignments",
@@ -799,7 +797,8 @@ def download_folders(cowsnphr):
 
     # Iterate over all the desired folder names
     for folder in desired_folders:
-        for blob in blobs:
+        prefix = os.path.join("fastq", folder, "")
+        for blob in blob_client.iter_objects(output_container, prefix=prefix):
             if fnmatch.fnmatch(blob.name, os.path.join("fastq", folder, "*")):
                 os.makedirs(os.path.join(local_folder, folder), exist_ok=True)
                 blob_client.download_file(
