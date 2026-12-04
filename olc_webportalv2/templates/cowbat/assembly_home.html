@@ -28,7 +28,7 @@
           {% if sequencing_run.status == 'Complete' %}
              <td><a href="{% url 'cowbat:cowbat_processing' sequencing_run_pk=sequencing_run.pk %}" class="btn btn-success w-100" role="button">{% trans "Complete"%} <i class="fas fa-check-circle"></i></a></td>
           {% elif sequencing_run.status == 'Processing' %}
-             <td><a href="{% url 'cowbat:cowbat_processing' sequencing_run_pk=sequencing_run.pk %}" class="btn progress-bar-striped progress-bar-animated bg-info w-100" style="color:white;" role="button">{% trans "Processing"%}</a></td>
+             <td><a href="{% url 'cowbat:cowbat_processing' sequencing_run_pk=sequencing_run.pk %}" class="btn progress-bar-striped progress-bar-animated bg-info w-100" style="color:white;" role="button">{% trans "Processing"%} ({{ sequencing_run.percent_complete|floatformat:0 }}%)</a></td>
           {% elif sequencing_run.status == 'Error' %}
              <td><a href="{% url 'cowbat:cowbat_processing' sequencing_run_pk=sequencing_run.pk %}" class="btn btn-outline-danger w-100" role="button">{% trans "Error"%}</a></td>
           {% elif sequencing_run.status == 'UploadError' %} 

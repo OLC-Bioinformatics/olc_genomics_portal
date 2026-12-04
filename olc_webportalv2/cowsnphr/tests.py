@@ -73,17 +73,17 @@ class COWSNPhRStorageTests(unittest.TestCase):
     @patch("olc_webportalv2.cowsnphr.tasks.get_storage_client")
     def test_container_sanity_checks_required_paths(self, get_client):
         client = get_client.return_value
-        client.list_objects.return_value = [
+        client.iter_objects.return_value = iter([
             SimpleNamespace(name="fastq/sample.fastq.gz"),
             SimpleNamespace(name="ref/reference.fasta"),
             SimpleNamespace(name="ref/regions.bed"),
-        ]
+        ])
 
         self.assertEqual(
             container_sanity("cowsnphr-run"),
             (True, True, "ref/regions.bed"),
         )
-        client.list_objects.assert_called_once_with("cowsnphr-run")
+        client.iter_objects.assert_called_once_with("cowsnphr-run")
 
     @patch("olc_webportalv2.cowsnphr.tasks.get_storage_client")
     def test_upload_files_routes_fastq_to_fastq_folder(self, get_client):
