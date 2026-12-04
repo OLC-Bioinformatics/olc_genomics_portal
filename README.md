@@ -52,6 +52,27 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml down
 See the [developer guide](docs/development.md) for prerequisites, service
 responsibilities, health checks, and safe local-development practices.
 
+## Docker image and build-cache cleanup
+
+Docker hosts can install the optional systemd timer in `ops/systemd/` to prune
+unused images and build cache older than seven days. It runs weekly on Sunday
+at 03:00 host time, with up to an hour of randomized delay. Image cleanup is
+host-wide and may remove unused CI/test images; images referenced by containers
+are retained. It does not remove containers, volumes, or networks.
+
+Install and enable it on the Docker host:
+
+```bash
+sudo install -m 0644 ops/systemd/foodport-docker-prune.service /etc/systemd/system/
+sudo install -m 0644 ops/systemd/foodport-docker-prune.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now foodport-docker-prune.timer
+systemctl list-timers foodport-docker-prune.timer
+```
+
+Inspect cleanup logs with `sudo journalctl -u foodport-docker-prune.service`.
+Disable the schedule with `sudo systemctl disable --now foodport-docker-prune.timer`.
+
 ## Tests
 
 Run the default Django suite with its isolated PostgreSQL test database:

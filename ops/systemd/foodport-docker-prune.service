@@ -1,0 +1,9 @@
+[Unit]
+Description=Prune unused Docker images and build cache older than seven days
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker image prune --all --force --filter=until=168h
+ExecStart=/usr/bin/docker builder prune --all --force --filter=until=168h
