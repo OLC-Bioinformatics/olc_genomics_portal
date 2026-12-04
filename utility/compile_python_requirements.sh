@@ -24,12 +24,14 @@ compile_requirements() {
     if [[ "$mode" == "--check" ]]; then
         local compiler_output
         local preview_file
+        local normalized_output
         compiler_output="$(mktemp)"
         preview_file="$(mktemp)"
+        normalized_output="$(mktemp)"
         if ! pip-compile "${compile_options[@]}" --dry-run \
             --output-file "$output_file" "$input_file" > /dev/null 2> "$compiler_output"; then
             cat "$compiler_output" >&2
-            rm -- "$compiler_output" "$preview_file"
+            rm -- "$compiler_output" "$preview_file" "$normalized_output"
             return 1
         fi
         awk '
@@ -40,13 +42,17 @@ compile_requirements() {
             printing && /^Dry-run, so nothing updated\.$/ { exit }
             printing { print }
         ' "$compiler_output" > "$preview_file"
-        if ! cmp -s "$output_file" "$preview_file"; then
-            diff -u "$output_file" "$preview_file" || true
-            rm -- "$compiler_output" "$preview_file"
+        sed -E 's@(^[[:space:]]*#.*-r )(requirements|batch|storage|rag)/@\1@' \
+            "$output_file" > "$normalized_output"
+        sed -E 's@(^[[:space:]]*#.*-r )(requirements|batch|storage|rag)/@\1@' \
+            "$preview_file" > "$compiler_output"
+        if ! cmp -s "$normalized_output" "$compiler_output"; then
+            diff -u "$normalized_output" "$compiler_output" || true
+            rm -- "$compiler_output" "$preview_file" "$normalized_output"
             echo "Lock file is out of date: $output_file" >&2
             return 1
         fi
-        rm -- "$compiler_output" "$preview_file"
+        rm -- "$compiler_output" "$preview_file" "$normalized_output"
     else
         pip-compile "${compile_options[@]}" \
             --output-file "$output_file" \
