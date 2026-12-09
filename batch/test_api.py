@@ -310,7 +310,7 @@ def test_get_pool_logs_allocation_errors(caplog):
         ],
     )
     client = SimpleNamespace(
-        pool=SimpleNamespace(get=Mock(return_value=pool)),
+        get_pool=Mock(return_value=pool),
     )
     provider = AzureBatchProvider(client=client)
 
@@ -491,23 +491,20 @@ class FakeStorageService:
         return f"https://storage.example/{container}?sv=test&sig={action}"
 
 
-class FakeBatchOperations:
-    def __init__(self, name):
-        self.name = name
-        self.calls = []
-
-    def add(self, value):
-        self.calls.append(("add", value))
-
-    def add_collection(self, **kwargs):
-        self.calls.append(("add_collection", kwargs))
-
-
 class FakeBatchClient:
     def __init__(self):
-        self.pool = FakeBatchOperations("pool")
-        self.job = FakeBatchOperations("job")
-        self.task = FakeBatchOperations("task")
+        self.calls = []
+
+    def create_pool(self, pool):
+        self.calls.append(("create_pool", pool))
+
+    def create_job(self, job):
+        self.calls.append(("create_job", job))
+
+    def create_tasks(self, job_id, *, task_collection):
+        self.calls.append(
+            ("create_tasks", job_id, task_collection)
+        )
 
 
 def configure_submission(monkeypatch):
@@ -534,28 +531,28 @@ def test_submission_settings_require_storage_account_key(monkeypatch):
 
 def test_create_client_uses_managed_identity(monkeypatch):
     import azure.batch
-    import msrestazure.azure_active_directory
+    import azure.identity
 
     calls = {}
 
-    class FakeManagedIdentityAuthentication:
+    class FakeManagedIdentityCredential:
         def __init__(self, **kwargs):
-            calls["credential"] = kwargs
+            calls["credential_options"] = kwargs
 
-    class FakeBatchServiceClient:
-        def __init__(self, credentials, endpoint):
-            self.credentials = credentials
+    class FakeBatchClient:
+        def __init__(self, endpoint, *, credential):
+            self.credential = credential
             self.endpoint = endpoint
 
     monkeypatch.setattr(
-        msrestazure.azure_active_directory,
-        "MSIAuthentication",
-        FakeManagedIdentityAuthentication,
+        azure.identity,
+        "ManagedIdentityCredential",
+        FakeManagedIdentityCredential,
     )
     monkeypatch.setattr(
         azure.batch,
-        "BatchServiceClient",
-        FakeBatchServiceClient,
+        "BatchClient",
+        FakeBatchClient,
     )
     monkeypatch.setenv(
         "BATCH_ACCOUNT_URL",
@@ -573,12 +570,39 @@ def test_create_client_uses_managed_identity(monkeypatch):
 
     client = AzureBatchProvider._create_client()
 
-    assert calls["credential"] == {
-        "resource": "https://batch.core.windows.net/",
-    }
-    assert isinstance(client, FakeBatchServiceClient)
-    assert isinstance(client.credentials, FakeManagedIdentityAuthentication)
+    assert calls["credential_options"] == {}
+    assert isinstance(client, FakeBatchClient)
+    assert isinstance(client.credential, FakeManagedIdentityCredential)
     assert client.endpoint == "https://batch.example.test"
+
+
+def test_provider_uses_azure_batch_16_operations():
+    from azure.batch import models
+
+    client = Mock()
+    provider = AzureBatchProvider(client=client)
+
+    provider.delete_job("job-1")
+    provider.cancel_job("job-1")
+    provider.delete_pool("pool-1")
+    provider.resize_pool("pool-1", 2, 3)
+    provider.reboot_node("pool-1", "node-1", "requeue")
+
+    client.begin_delete_job.assert_called_once_with("job-1")
+    client.begin_terminate_job.assert_called_once_with("job-1")
+    client.begin_delete_pool.assert_called_once_with("pool-1")
+    resize_options = client.begin_resize_pool.call_args.kwargs[
+        "resize_options"
+    ]
+    assert isinstance(resize_options, models.BatchPoolResizeOptions)
+    assert resize_options.target_dedicated_nodes == 2
+    assert resize_options.target_low_priority_nodes == 3
+    reboot_options = client.begin_reboot_node.call_args.kwargs["options"]
+    assert isinstance(reboot_options, models.BatchNodeRebootOptions)
+    assert (
+        reboot_options.node_reboot_kind
+        == models.BatchNodeRebootKind.REQUEUE
+    )
 
 
 def test_submission_translates_pool_tasks_and_delegates_blob_work(monkeypatch):
@@ -632,7 +656,7 @@ def test_submission_translates_pool_tasks_and_delegates_blob_work(monkeypatch):
         ("list_objects", "target-runs", "preexisting.fasta"),
         ("create_transfer_url", "target-runs", "write", 604800),
     ]
-    pool = batch_client.pool.calls[0][1]
+    pool = batch_client.calls[0][1]
     security_profile = pool.virtual_machine_configuration.security_profile
     assert security_profile.security_type == "trustedLaunch"
     assert security_profile.uefi_settings is None
@@ -641,8 +665,8 @@ def test_submission_translates_pool_tasks_and_delegates_blob_work(monkeypatch):
     ].azure_blob_file_system_configuration
     assert blob_mount.account_key == "test-storage-account-key"
     assert blob_mount.sas_key is None
-    assert batch_client.job.calls[0][1].id == "target-runs"
-    tasks = batch_client.task.calls[0][1]["value"]
+    assert batch_client.calls[1][1].id == "target-runs"
+    tasks = batch_client.calls[2][2]
     assert [task.command_line for task in tasks] == [
         '/bin/bash -c "echo first"',
         '/bin/bash -c "echo second"',
@@ -688,12 +712,12 @@ def test_submission_applies_explicit_trusted_launch_uefi_settings(monkeypatch):
     )
 
     security_profile = (
-        batch_client.pool.calls[0][1]
+        batch_client.calls[0][1]
         .virtual_machine_configuration.security_profile
     )
     assert security_profile.security_type == "trustedLaunch"
     assert security_profile.uefi_settings.secure_boot_enabled is False
-    assert security_profile.uefi_settings.v_tpm_enabled is False
+    assert security_profile.uefi_settings.vtpm_enabled is False
 
 
 def test_submission_rejects_unsupported_analysis_type_without_blob_calls():
@@ -727,7 +751,7 @@ def test_nanopore_submission_uses_configured_image_and_node_agent(monkeypatch):
     result = provider.submit_batch_request(payload)
 
     assert result["status"] == "Success"
-    configuration = batch_client.pool.calls[0][1].virtual_machine_configuration
+    configuration = batch_client.calls[0][1].virtual_machine_configuration
     assert configuration.image_reference.virtual_machine_image_id == (
         "/gallery/nanopore/versions/0.0.13"
     )

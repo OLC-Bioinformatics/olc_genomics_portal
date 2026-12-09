@@ -65,6 +65,11 @@ bash utility/compile_python_requirements.sh --check
 Use Python 3.14 for the portal and Storage locks and Python 3.12 for the Batch
 and RAG locks.
 
+The `Refresh Dependabot requirement locks` GitHub Actions workflow regenerates
+both lock groups and commits any resulting lockfile changes to same-repository
+Dependabot pull requests. The regular CI freshness check remains the safeguard
+for all other dependency changes.
+
 ## Branch and pull-request workflow
 
 Create feature branches from `dev`:

@@ -20,6 +20,11 @@ certificate, and runs `docker compose up -d --build --wait`. It checks the
 portal's local HTTP response after startup. A failed post-deployment check
 reports failure but does not automatically roll back.
 
+The pipeline normally verifies that the VM's current branch has an `origin`
+upstream and that its current commit is pushed there. If that upstream branch
+has been deleted, deployment continues only when the current commit is already
+included in `origin/main`; otherwise the pipeline stops to protect local work.
+
 The direct production update pipeline does not read
 `FoodPort-Dev-Portal-Secrets` and does not regenerate the VM's `env` file.
 Changes to that Dev variable group do not update production secrets.

@@ -79,11 +79,24 @@ stages:
             refs/heads/*:refs/remotes/origin/*) ;;
             *) echo "ERROR: Branch $current_branch has an unsupported origin upstream." >&2; exit 1 ;;
           esac
-          git fetch origin "+$upstream_source:$upstream"
           git fetch origin +refs/heads/main:refs/remotes/origin/main
-          if ! git merge-base --is-ancestor HEAD "$upstream"; then
-            echo "ERROR: Branch $current_branch has commits not pushed to $upstream; preserve or push them before deployment." >&2
-            exit 1
+          if git ls-remote --exit-code --heads origin "$upstream_source" >/dev/null; then
+            git fetch origin "+$upstream_source:$upstream"
+            if ! git merge-base --is-ancestor HEAD "$upstream"; then
+              echo "ERROR: Branch $current_branch has commits not pushed to $upstream; preserve or push them before deployment." >&2
+              exit 1
+            fi
+          else
+            upstream_status=$?
+            if [ "$upstream_status" -ne 2 ]; then
+              echo "ERROR: Could not verify whether upstream $upstream_source exists on origin." >&2
+              exit "$upstream_status"
+            fi
+            if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+              echo "ERROR: Upstream $upstream_source for branch $current_branch no longer exists, and its current commit is not included in origin/main; preserve the branch or its commits before deployment." >&2
+              exit 1
+            fi
+            echo "WARNING: Upstream $upstream_source for branch $current_branch no longer exists, but its current commit is included in origin/main; continuing."
           fi
           if git show-ref --verify --quiet refs/heads/main; then
             if ! git merge-base --is-ancestor refs/heads/main refs/remotes/origin/main; then

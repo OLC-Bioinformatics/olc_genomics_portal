@@ -98,18 +98,21 @@ axe-selenium-python==3.0.0 \
     --hash=sha256:847e3925861133a523609ff27d0fef387e7588a26f23a27c208a30682b8e9240 \
     --hash=sha256:8f082c821ce0c6c44a326a2df5bc5926c789d9b9600fbc052fb482ef20975513
     # via -r requirements/test.in
-azure-batch==14.2.0 \
-    --hash=sha256:115ccff0007852784ccf8fc12f5f3d415ed80513be306da7a8938ca82d948ee7 \
-    --hash=sha256:c79267d6c3d3fe14a16a422ab5bbfabcbd68ed0b58b6bbcdfa0c8345c4c78532
+azure-batch==16.0.0 \
+    --hash=sha256:7dccc5aa6869f10ca466c159afa2819d6bf6455d6614bd836e1974158caca2d1 \
+    --hash=sha256:bf685ba02e1bf5148cbae4763087ca066d5c6059e64227a28bcb5fc9578a2492
     # via -r batch/requirements.in
-azure-common==1.1.28 \
-    --hash=sha256:4ac0cd3214e36b6a1b6a442686722a5d8cc449603aa833f3f0f40bda836704a3 \
-    --hash=sha256:5c12d3dcf4ec20599ca6b0d3e09e86e146353d443e7fcc050c9a19c1f9df20ad
-    # via azure-batch
 azure-core==1.41.0 \
     --hash=sha256:522b4011e8180b1a3dcd2024396a4e7fe9ac37fb8597db47163d230b5efe892d \
     --hash=sha256:f46ff5dfcd230f25cf1c19e8a34b8dc08a337b2503e268bb600a16c00db8ad5a
-    # via msrest
+    # via
+    #   azure-batch
+    #   azure-identity
+    #   msrest
+azure-identity==1.27.1 \
+    --hash=sha256:27f2bab0b12b159128ea9d8c3b4afeb4b15254f042d8935f031f953b27454e23 \
+    --hash=sha256:a6b87817ee08c59e79bc082698b247ab26ee9db368322437acb623fb29b21b13
+    # via -r batch/requirements.in
 babel==2.19.0 \
     --hash=sha256:6d49734aed1d595b2c065d012174df8c83964692f26fc461702281634dd7555b \
     --hash=sha256:fddd2cbbbac7c299af3c2880be23609c331bd94f0912baca6cb0abfe054dfc27
@@ -952,6 +955,7 @@ cryptography==50.0.2 \
     # via
     #   -r requirements/base.in
     #   adal
+    #   azure-identity
     #   msal
     #   pyjwt
 cssselect2==0.10.1 \
@@ -1238,6 +1242,7 @@ isodate==0.7.2 \
     --hash=sha256:4cd1aa0f43ca76f4a6c6c0292a85f40b35ec2e43e315b59f06e6d32171a953e6
     # via
     #   -r requirements/base.in
+    #   azure-batch
     #   msrest
 itsdangerous==2.2.0 \
     --hash=sha256:c6242fc49e35958c8b15141343aa660db5fc54d4f13a1db01a3f5891b98700ef \
@@ -1636,7 +1641,14 @@ more-itertools==11.2.1 \
 msal==1.39.0 \
     --hash=sha256:2d2577886906cd7293850dffa2da29119966c213bfc6ec0cecf8bf7621e1ca77 \
     --hash=sha256:6ab7de335e6d7f5717e2c7e1dbf86e4dda2f6acf3c56773b78dc53ebc6395b5f
-    # via django-microsoft-authentication
+    # via
+    #   azure-identity
+    #   django-microsoft-authentication
+    #   msal-extensions
+msal-extensions==1.3.1 \
+    --hash=sha256:96d3de4d034504e969ac5e85bae8106c8373b5c6568e4c8fa7af2eca9dbe6bca \
+    --hash=sha256:c5b0fd10f65ef62b5f1d62f4251d51cbcaf003fcedae8c91b040a488614be1a4
+    # via azure-identity
 msrest==0.7.1 \
     --hash=sha256:21120a810e1233e5e6cc7fe40b474eeb4ec6f757a15d7cf86702c369f9567c32 \
     --hash=sha256:6e7661f46f3afd88b75667b7187a92829924446c7ea1d169be8c4bb7eeb788b9
@@ -1646,9 +1658,7 @@ msrest==0.7.1 \
 msrestazure==0.6.4.post1 \
     --hash=sha256:2264493b086c2a0a82ddf5fd87b35b3fffc443819127fed992ac5028354c151e \
     --hash=sha256:39842007569e8c77885ace5c46e4bf2a9108fcb09b1e6efdf85b6e2c642b55d4
-    # via
-    #   -r requirements/base.in
-    #   azure-batch
+    # via -r requirements/base.in
 nab==0.0.30 \
     --hash=sha256:19aa82047b630b583eb9b8fa86a95e8f428fd020bc91e3088dded45347ad43da \
     --hash=sha256:ca5c67d9a70da85d8fff848f6f4b33b6c681a1bf1a334578a77c3f78bda682eb
@@ -2655,7 +2665,9 @@ typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
     --hash=sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5
     # via
+    #   azure-batch
     #   azure-core
+    #   azure-identity
     #   click-repl
     #   nab
     #   nab-index

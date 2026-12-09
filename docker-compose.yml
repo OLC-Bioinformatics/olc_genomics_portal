@@ -148,7 +148,7 @@ services:
   mariadb:
     restart: always
     logging: *default-logging
-    image: mariadb:13.0
+    image: mariadb:13.1
     environment:
       - MYSQL_ROOT_PASSWORD=${MARIA_DB_ROOT_PASSWORD}
       - MYSQL_DATABASE=redmine

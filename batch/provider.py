@@ -271,8 +271,8 @@ class AzureBatchProvider:
     @staticmethod
     def _create_client():
         """Create an Azure Batch client using managed identity."""
-        from azure.batch import BatchServiceClient
-        from msrestazure.azure_active_directory import MSIAuthentication
+        from azure.batch import BatchClient
+        from azure.identity import ManagedIdentityCredential
 
         endpoint = (
             os.environ.get("BATCH_ACCOUNT_URL")
@@ -281,10 +281,8 @@ class AzureBatchProvider:
         )
         if not endpoint:
             raise RuntimeError("Azure Batch service URL is not configured")
-        credentials = MSIAuthentication(
-            resource="https://batch.core.windows.net/"
-        )
-        return BatchServiceClient(credentials, endpoint)
+        credential = ManagedIdentityCredential()
+        return BatchClient(endpoint, credential=credential)
 
     def _storage(self):
         """Return the configured Storage API client."""
@@ -524,9 +522,9 @@ class AzureBatchProvider:
 
         uefi_settings = None
         if secure_boot_enabled is not None or v_tpm_enabled is not None:
-            uefi_settings = models.UefiSettings(
+            uefi_settings = models.BatchUefiSettings(
                 secure_boot_enabled=secure_boot_enabled,
-                v_tpm_enabled=v_tpm_enabled,
+                vtpm_enabled=v_tpm_enabled,
             )
         security_profile = (
             models.SecurityProfile(
@@ -537,13 +535,13 @@ class AzureBatchProvider:
             else None
         )
         vm_configuration = {
-            "image_reference": models.ImageReference(
+            "image_reference": models.BatchVmImageReference(
                 virtual_machine_image_id=image,
             ),
             "node_agent_sku_id": node_agent,
             "security_profile": security_profile,
         }
-        pool = models.PoolAddParameter(
+        pool = models.BatchPoolCreateOptions(
             id=pool_id,
             virtual_machine_configuration=models.VirtualMachineConfiguration(
                 **vm_configuration,
@@ -552,8 +550,8 @@ class AzureBatchProvider:
             network_configuration=models.NetworkConfiguration(
                 subnet_id=subnet,
                 public_ip_address_configuration=(
-                    models.PublicIPAddressConfiguration(
-                        provision="noPublicIPAddresses",
+                    models.BatchPublicIpAddressConfiguration(
+                        ip_address_provisioning_type="noPublicIPAddresses",
                     )
                 ),
             ),
@@ -595,7 +593,7 @@ class AzureBatchProvider:
         }
         logger.info("Creating Azure Batch pool context=%s", pool_context)
         try:
-            self.client.pool.add(pool)
+            self.client.create_pool(pool)
         except Exception as exc:
             _log_batch_failure("pool.add", exc, **pool_context)
             raise
@@ -604,10 +602,10 @@ class AzureBatchProvider:
             pool_id,
         )
         try:
-            self.client.job.add(
-                models.JobAddParameter(
+            self.client.create_job(
+                models.BatchJobCreateOptions(
                     id=job_id,
-                    pool_info=models.PoolInformation(pool_id=pool_id),
+                    pool_info=models.BatchPoolInfo(pool_id=pool_id),
                 )
             )
         except Exception as exc:
@@ -636,9 +634,9 @@ class AzureBatchProvider:
                         ),
                     )
                 ),
-                upload_options=models.OutputFileUploadOptions(
+                upload_options=models.OutputFileUploadConfiguration(
                     upload_condition=(
-                        models.OutputFileUploadCondition.task_completion
+                        models.OutputFileUploadCondition.TASK_COMPLETION
                     ),
                 ),
             )
@@ -651,9 +649,9 @@ class AzureBatchProvider:
             specific_task_id = f"{task_id}-{index}"
             task_ids.append(specific_task_id)
             tasks.append(
-                models.TaskAddParameter(
+                models.BatchTaskCreateOptions(
                     id=specific_task_id,
-                    constraints=models.TaskConstraints(
+                    constraints=models.BatchTaskConstraints(
                         max_wall_clock_time="PT16H",
                     ),
                     command_line=f'/bin/bash -c "{command}"',
@@ -663,8 +661,8 @@ class AzureBatchProvider:
                     ),
                     user_identity=models.UserIdentity(
                         auto_user=models.AutoUserSpecification(
-                            elevation_level=models.ElevationLevel.admin,
-                            scope=models.AutoUserScope.pool,
+                            elevation_level=models.ElevationLevel.ADMIN,
+                            scope=models.AutoUserScope.POOL,
                         )
                     ),
                     environment_settings=[
@@ -682,7 +680,10 @@ class AzureBatchProvider:
                 )
             )
         try:
-            self.client.task.add_collection(job_id=job_id, value=tasks)
+            self.client.create_tasks(
+                job_id,
+                task_collection=tasks,
+            )
         except Exception as exc:
             _log_batch_failure(
                 "task.add_collection",
@@ -726,7 +727,7 @@ class AzureBatchProvider:
             Provider-neutral task records.
 
         """
-        return [self._task(task) for task in self.client.task.list(job_id)]
+        return [self._task(task) for task in self.client.list_tasks(job_id)]
 
     def get_task(self, job_id, task_id):
         """Get a task by job and task ID.
@@ -739,7 +740,7 @@ class AzureBatchProvider:
             A provider-neutral task record.
 
         """
-        return self._task(self.client.task.get(job_id, task_id))
+        return self._task(self.client.get_task(job_id, task_id))
 
     def list_task_files(self, job_id, task_id, recursive=False):
         """List files produced by a task.
@@ -753,7 +754,7 @@ class AzureBatchProvider:
             Provider-neutral file records.
 
         """
-        files = self.client.file.list_from_task(
+        files = self.client.list_task_files(
             job_id,
             task_id,
             recursive=recursive,
@@ -793,7 +794,7 @@ class AzureBatchProvider:
             The Azure SDK download result.
 
         """
-        return self.client.file.get_from_task(job_id, task_id, file_path)
+        return self.client.download_task_file(job_id, task_id, file_path)
 
     def delete_job(self, job_id):
         """Delete a Batch job.
@@ -802,7 +803,7 @@ class AzureBatchProvider:
             job_id: Azure Batch job ID.
 
         """
-        return self.client.job.delete(job_id)
+        return self.client.begin_delete_job(job_id)
 
     def cancel_job(self, job_id):
         """Terminate a Batch job.
@@ -811,11 +812,11 @@ class AzureBatchProvider:
             job_id: Azure Batch job ID.
 
         """
-        return self.client.job.terminate(job_id)
+        return self.client.begin_terminate_job(job_id)
 
     def list_pools(self):
         """List Batch pools as provider-neutral records."""
-        pools = [self._pool(pool) for pool in self.client.pool.list()]
+        pools = [self._pool(pool) for pool in self.client.list_pools()]
         for pool in pools:
             self._log_pool_status(pool)
         return pools
@@ -827,7 +828,7 @@ class AzureBatchProvider:
             pool_id: Azure Batch pool ID.
 
         """
-        pool = self._pool(self.client.pool.get(pool_id))
+        pool = self._pool(self.client.get_pool(pool_id))
         self._log_pool_status(pool)
         return pool
 
@@ -883,7 +884,7 @@ class AzureBatchProvider:
             pool_id: Azure Batch pool ID.
 
         """
-        return self.client.pool.delete(pool_id)
+        return self.client.begin_delete_pool(pool_id)
 
     def resize_pool(
         self,
@@ -899,15 +900,15 @@ class AzureBatchProvider:
             target_low_priority_nodes: Desired low-priority node count.
 
         """
-        from azure.batch.models import PoolResizeParameter
+        from azure.batch.models import BatchPoolResizeOptions
 
-        parameters = PoolResizeParameter(
+        parameters = BatchPoolResizeOptions(
             target_dedicated_nodes=target_dedicated_nodes,
             target_low_priority_nodes=target_low_priority_nodes,
         )
-        return self.client.pool.resize(
+        return self.client.begin_resize_pool(
             pool_id,
-            pool_resize_parameter=parameters,
+            resize_options=parameters,
         )
 
     def list_nodes(self, pool_id):
@@ -925,7 +926,7 @@ class AzureBatchProvider:
                 "id": _get(node, "id"),
                 "state": _value(_get(node, "state")),
             }
-            for node in self.client.compute_node.list(pool_id)
+            for node in self.client.list_nodes(pool_id)
         ]
 
     def reboot_node(self, pool_id, node_id, option):
@@ -937,8 +938,15 @@ class AzureBatchProvider:
             option: Azure Batch reboot option.
 
         """
-        return self.client.compute_node.reboot(
+        from azure.batch.models import (
+            BatchNodeRebootKind,
+            BatchNodeRebootOptions,
+        )
+
+        return self.client.begin_reboot_node(
             pool_id,
             node_id,
-            compute_node_reboot_option=option,
+            options=BatchNodeRebootOptions(
+                node_reboot_kind=BatchNodeRebootKind(option),
+            ),
         )
