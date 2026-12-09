@@ -142,14 +142,29 @@ class ProductionDeploymentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(git(self.checkout, "branch", "--show-current"), "main")
 
-    def test_deleted_upstream_blocks_deployment(self):
+    def test_deleted_upstream_allows_deployment_when_commit_is_in_main(self):
         self.make_hotfix_branch()
         git(self.seed, "push", "origin", "--delete", "foodport")
 
         result = self.deploy()
 
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("current commit is included in origin/main", result.stdout)
+        self.assertEqual(git(self.checkout, "branch", "--show-current"), "main")
+        self.assertTrue(self.docker_log.exists())
+
+    def test_deleted_upstream_blocks_deployment_when_commit_is_not_in_main(self):
+        self.make_hotfix_branch()
+        (self.checkout / "tracked").write_text("unmerged hotfix\n")
+        git(self.checkout, "commit", "-am", "unmerged hotfix")
+        git(self.checkout, "push")
+        git(self.seed, "push", "origin", "--delete", "foodport")
+
+        result = self.deploy()
+
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("couldn't find remote ref", result.stderr)
+        self.assertIn("no longer exists", result.stderr)
+        self.assertIn("not included in origin/main", result.stderr)
         self.assertEqual(git(self.checkout, "branch", "--show-current"), "foodport")
         self.assertFalse(self.docker_log.exists())
 
