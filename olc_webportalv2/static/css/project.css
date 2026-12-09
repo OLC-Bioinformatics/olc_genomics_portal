@@ -1424,3 +1424,7 @@ a:not(.btn):focus {
   text-align: left;
   background-color: #fff6d8;
 }
+
+.btn.progress-bar-striped.progress-bar-animated {
+  --bs-progress-height: 1rem;
+}
