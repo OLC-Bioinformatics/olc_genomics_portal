@@ -1,0 +1,141 @@
+name: Refresh Dependabot requirement locks
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths:
+      - requirements/*.in
+      - requirements/*.txt
+      - batch/requirements.in
+      - batch/requirements.txt
+      - rag/requirements.in
+      - rag/requirements.txt
+      - storage/requirements.in
+      - storage/requirements.txt
+
+permissions:
+  contents: read
+
+jobs:
+  regenerate:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.lock-diff.outputs.changed }}
+    steps:
+      - name: Check out Dependabot branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Regenerate portal and Storage locks
+        run: |
+          python -m pip install --disable-pip-version-check pip-tools==7.7.0
+          bash utility/compile_python_requirements.sh
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Regenerate Batch and RAG locks
+        run: |
+          python -m pip install --disable-pip-version-check pip-tools==7.7.0
+          bash utility/compile_python_requirements.sh
+
+      - name: Prepare lockfile patch
+        id: lock-diff
+        run: |
+          set -euo pipefail
+          patch_file="$RUNNER_TEMP/requirements-locks.patch"
+          lock_files=(
+            requirements/base.txt
+            requirements/test.txt
+            requirements/local.txt
+            storage/requirements.txt
+            batch/requirements.txt
+            rag/requirements.txt
+          )
+          git diff --binary -- "${lock_files[@]}" > "$patch_file"
+          if [[ -s "$patch_file" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload lockfile patch
+        if: steps.lock-diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: requirements-locks-${{ github.run_id }}
+          path: ${{ runner.temp }}/requirements-locks.patch
+          if-no-files-found: error
+
+  commit-locks:
+    needs: regenerate
+    if: needs.regenerate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out Dependabot branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Download lockfile patch
+        uses: actions/download-artifact@v4
+        with:
+          name: requirements-locks-${{ github.run_id }}
+          path: ${{ runner.temp }}/requirements-locks
+
+      - name: Apply generated locks
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          allowed = {
+              "requirements/base.txt",
+              "requirements/test.txt",
+              "requirements/local.txt",
+              "storage/requirements.txt",
+              "batch/requirements.txt",
+              "rag/requirements.txt",
+          }
+          patch = Path(os.environ["PATCH_FILE"]).read_text(encoding="utf-8")
+          paths = set()
+          for line in patch.splitlines():
+              if line.startswith(("+++ b/", "--- a/")):
+                  path = line[6:]
+                  if path != "/dev/null":
+                      paths.add(path)
+              elif line.startswith(
+                  ("old mode ", "new mode ", "rename from ", "rename to ")
+              ):
+                  raise SystemExit("Unexpected file metadata in lockfile patch")
+
+          if not paths or not paths <= allowed:
+              raise SystemExit(f"Unexpected paths in lockfile patch: {sorted(paths)}")
+          PY
+          git apply --check --index "$PATCH_FILE"
+          git apply --index "$PATCH_FILE"
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore: refresh Dependabot requirement locks"
+          git push origin "HEAD:refs/heads/${PR_HEAD_REF}"
+        env:
+          PATCH_FILE: ${{ runner.temp }}/requirements-locks/requirements-locks.patch
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
