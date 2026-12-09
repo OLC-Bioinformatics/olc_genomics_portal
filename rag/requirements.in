@@ -9,5 +9,5 @@ python-dotenv==1.2.4
 pytest==9.2.0
 sentence-transformers==6.3.0
 torch==2.15.0+cpu
-transformers==5.24.1
+transformers==5.26.0
 PyYAML==6.0.4
