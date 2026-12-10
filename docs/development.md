@@ -231,10 +231,48 @@ git pull --ff-only origin dev
 git switch -c my-feature-branch
 ```
 
-Push completed work to `dev` for CI feedback. Promote tested changes to `main`
-with a pull request; `main` requires a passing `Foodport-CI` check. The
-`foodport` branch is reserved for production-VM hotfix validation. Bring any
-hotfix back to `dev` and `main` so it is not lost in later promotions.
+Push a feature branch and open a pull request targeting `dev` for CI feedback.
+Promote tested changes to `main` with a pull request; both `dev` and `main`
+require a passing `Foodport-CI` check. The `foodport` branch is reserved for
+production-VM hotfix validation. Bring any hotfix back to `dev` and `main` so
+it is not lost in later promotions.
+
+### Push a branch from the dev VM with GitHub CLI
+
+The Dev pipeline's remote-VM bootstrap installs GitHub CLI (`gh`) when
+`bootstrapRemoteVm=true` (the default). It installs the client only; it does
+not log in to GitHub or store an operator's credentials. If bootstrapping is
+skipped, install `gh` separately before using these steps.
+
+Check or start a browser-based login:
+
+```bash
+gh auth status --hostname github.com
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+Complete the browser approval or enter the one-time code shown by `gh`. The
+token is stored by GitHub CLI in the system credential store when available;
+otherwise it may be stored in `gh`'s configuration directory. Do not copy
+tokens or one-time codes into chat, scripts, or command-line arguments. To
+remove the GitHub CLI login after pushing, run `gh auth logout --hostname
+github.com`.
+
+To push the current branch to a review branch without permanently changing
+Git's credential-helper configuration, use the GitHub CLI helper for that
+command only:
+
+```bash
+git -c credential.helper= \
+  -c credential.helper='!gh auth git-credential' \
+  push https://github.com/OLC-Bioinformatics/olc_genomics_portal.git \
+    HEAD:refs/heads/<review-branch>
+```
+
+Open a pull request from `<review-branch>` into `dev`; don't push directly to
+protected branches. GitHub authentication is separate from commit authorship:
+the push does not change author names or email addresses already recorded in
+commits.
 
 To enable the repository's local guard against committing directly on `main`,
 run this once in each clone:
