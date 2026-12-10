@@ -34,6 +34,81 @@ repository `FoodPort/foodport-tf`, using its `dev-vm` or `full-infra`
 configuration. Pipeline access to that repository and the required Azure
 service connection must be authorized before running them.
 
+The Dev pipeline's `AzureCLI@2` task authenticates through the
+`CFDC-FoodPort-managed-identity` Azure DevOps service connection using
+non-interactive workload identity federation; it does not depend on an
+operator's interactive `az login` session. The service connection's identity
+is separate from the VM's system-assigned identity used by the Batch service.
+Currently, the Dev pipeline provisions and deploys the VM but does not create
+the VM identity's Batch account, gallery, or subnet role assignments; those
+must be made by an authorized operator or administrator. The operator's
+activated **Role Based Access Control Administrator** role applies only to
+their own Azure CLI actions, not to the pipeline.
+
+As checked on 2026-12-10, this service connection has client ID
+`1f1f24aa-5533-413c-920c-f9966b11aab2` and service-principal object ID
+`173d9794-6637-4002-9e7c-bc78cebd29d7`. No direct or inherited subscription
+role assignments or transitive group memberships were found for it. The
+`FoodPortBatch` application shown in some role-assignment screens is a
+different principal; verify IDs rather than relying on display names.
+
+The operator's current RBAC Administrator assignment has an ABAC condition.
+It permits selected role assignments to service principals, but explicitly
+excludes **Network Contributor** and **Role Based Access Control
+Administrator**. This explains why the operator can grant the runtime roles
+but cannot delegate RBAC Administrator to the pipeline service connection.
+Conditions can change; inspect the active assignment before relying on this
+status.
+
+To automate runtime assignments, an Azure IAM administrator must authorize
+the pipeline service connection to create only the required role assignments,
+subject to RBAC/ABAC conditions. Prefer a constrained custom delegation role
+and condition over subscription-wide Owner or RBAC Administrator. If the
+organization requires subscription-scope assignments, the pipeline can use
+that scope only after it has the required assignment-writing permission; the
+assigned principal must still be the VM's system-assigned identity. Role
+assignments persist after the operator's PIM activation expires, but a
+recreated VM receives a new system-assigned identity and needs grants for its
+new principal ID. See the
+[developer guide's Batch identity setup](development.md#azure-batch-managed-identity-on-a-vm).
+
+Use Azure CLI to resolve and inspect the service connection identity. The
+Azure DevOps CLI extension must be installed and configured for the
+organization and project:
+
+```bash
+az devops configure --defaults \
+  organization=https://dev.azure.com/CFIA-DevOps-ACIA project=FoodPort
+
+az devops service-endpoint list \
+  --query "[?name=='CFDC-FoodPort-managed-identity'].{name:name,scheme:authorization.scheme,clientId:authorization.parameters.serviceprincipalid}" \
+  -o table
+
+PIPELINE_CLIENT_ID="<client-id-from-output>"
+PIPELINE_SP_OBJECT_ID=$(az ad sp show --id "$PIPELINE_CLIENT_ID" --query id -o tsv)
+
+SUBSCRIPTION_ID="<subscription-id>"
+az role assignment list \
+  --subscription "$SUBSCRIPTION_ID" \
+  --scope "/subscriptions/$SUBSCRIPTION_ID" \
+  --assignee-object-id "$PIPELINE_SP_OBJECT_ID" \
+  --include-inherited \
+  --query "[].{role:roleDefinitionName,scope:scope,condition:condition,conditionVersion:conditionVersion}" \
+  -o json
+
+az rest --method GET \
+  --url "https://graph.microsoft.com/v1.0/servicePrincipals/${PIPELINE_SP_OBJECT_ID}/transitiveMemberOf/microsoft.graph.group?%24select=id,displayName" \
+  --query "value[].{group:displayName,id:id}" \
+  -o table
+```
+
+An empty result means no direct or inherited subscription assignments were
+found for that principal. Check transitive group membership separately if
+group-based grants are possible. Azure CLI has no non-mutating check that
+proves an ABAC condition will allow a specific role-assignment write; do not
+use `az role assignment create` as a test because it creates a persistent
+assignment.
+
 ## Production rollback
 
 Prefer reverting a change in a pull request to `main` and allowing the normal

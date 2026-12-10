@@ -75,3 +75,21 @@ the root README and `docs/` tree and verifies the deployment variable
 documentation against the pipeline mappings. The containerized CI test run
 also executes `utility.test_pipeline_syntax` to parse Azure pipeline YAML and
 check embedded Bash scripts.
+
+## Live Azure Batch integration tests
+
+The live COWBAT and Primer Validator integration scenarios are opt-in and are
+not part of the default test suite or CI. They submit real jobs to the
+configured Azure Batch account and use the configured storage and application
+database. Run them only when authorized for that environment, from a VM with
+working web, Celery, Batch, and Storage services. The guides describe each
+scenario, safeguards, production confirmation flags, and cleanup behavior:
+
+- [COWBAT integration](cowbat-integration-tests.md)
+- [Primer Validator and gene-target integration](primer-validator-integration-tests.md)
+
+The available live scenarios are COWBAT `000000-aaa`, Primer Validator
+`pk473`, and Primer Validator with gene-target coverage `pk473_gene`. Run
+scenarios sequentially, not concurrently, because they share the application
+database and Batch/storage services. Successful runs clean up by default;
+use `--keep` only when retaining outputs for diagnosis is intentional.
