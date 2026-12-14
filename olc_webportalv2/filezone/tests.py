@@ -2,13 +2,22 @@
 
 import base64
 import hashlib
+import json
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 from zipfile import ZipFile
 
-from django.test import RequestFactory, SimpleTestCase
+from django.test import (
+    RequestFactory,
+    SimpleTestCase,
+    TestCase,
+    override_settings,
+)
+from django.utils import timezone
 
 from olc_webportalv2.common.storage_client import StorageServiceError
 from olc_webportalv2.filezone.forms import (
@@ -23,6 +32,7 @@ from olc_webportalv2.filezone.methods import (
     format_blob_date,
     generate_sas,
 )
+from olc_webportalv2.filezone.models import Regexes
 from olc_webportalv2.filezone.tasks import (
     archive,
     archive_multiple_containers,
@@ -30,8 +40,10 @@ from olc_webportalv2.filezone.tasks import (
     list_blobs,
     locate_files,
     prep_delete_blob,
+    purge_expired_searches,
     rename_blob,
     sanitise_rename,
+    write_ajax,
 )
 from olc_webportalv2.filezone.templatetags.filezone_tags import (
     render_blob_hierarchy,
@@ -484,6 +496,189 @@ class FileZoneTaskTests(SimpleTestCase):
 
         self.assertEqual(request.status, 'Failed')
         request.save.assert_called_once_with(update_fields=['status'])
+
+
+class FileZoneStaleSearchCleanupTests(TestCase):
+    """Verify expired FileZone searches and generated results are removed."""
+
+    @patch('olc_webportalv2.filezone.tasks.get_storage_client')
+    def test_purges_all_statuses_at_or_before_the_seven_day_cutoff(
+        self,
+        get_storage,
+    ):
+        storage = Mock()
+        get_storage.return_value = storage
+        cutoff = timezone.localdate() - timedelta(days=7)
+        expired = [
+            Regexes.objects.create(status=status)
+            for status in ('Processing', 'Complete', 'Error', 'Unprocessed')
+        ]
+        recent = Regexes.objects.create(status='Complete')
+        expired_ids = [request.pk for request in expired]
+        Regexes.objects.filter(pk__in=expired_ids).update(created_at=cutoff)
+
+        with TemporaryDirectory() as temp_dir:
+            static_root = Path(temp_dir) / 'staticfiles'
+            with override_settings(
+                ROOT_DIR=temp_dir,
+                STATIC_ROOT=str(static_root),
+            ):
+                runtime_directory = (
+                    Path(temp_dir)
+                    / 'olc_webportalv2'
+                    / 'static'
+                    / 'ajax'
+                    / 'filezone'
+                    / str(expired[1].pk)
+                )
+                collected_directory = (
+                    static_root / 'ajax' / 'filezone' / str(expired[1].pk)
+                )
+                runtime_directory.mkdir(parents=True)
+                collected_directory.mkdir(parents=True)
+                (runtime_directory / 'arrays.txt').write_text('{}')
+                (collected_directory / 'arrays.txt').write_text('{}')
+
+                deleted = purge_expired_searches.run()
+
+                self.assertFalse(runtime_directory.exists())
+                self.assertFalse(collected_directory.exists())
+
+        self.assertEqual(deleted, len(expired))
+        self.assertEqual(
+            Regexes.objects.filter(pk__in=expired_ids).count(),
+            0,
+        )
+        self.assertTrue(Regexes.objects.filter(pk=recent.pk).exists())
+        self.assertEqual(storage.delete_object.call_count, len(expired))
+        storage.delete_object.assert_has_calls(
+            [
+                call(
+                    'filezone-archives',
+                    f'filezone_request_{filezone_pk}.zip',
+                )
+                for filezone_pk in expired_ids
+            ],
+            any_order=True,
+        )
+        self.assertEqual(purge_expired_searches.run(), 0)
+
+    @patch('olc_webportalv2.filezone.tasks.get_storage_client')
+    def test_retains_record_when_generated_results_cannot_be_removed(
+        self,
+        get_storage,
+    ):
+        cutoff = timezone.localdate() - timedelta(days=7)
+        request = Regexes.objects.create(status='Complete')
+        Regexes.objects.filter(pk=request.pk).update(created_at=cutoff)
+
+        with TemporaryDirectory() as temp_dir:
+            with override_settings(
+                ROOT_DIR=temp_dir,
+                STATIC_ROOT=str(Path(temp_dir) / 'staticfiles'),
+            ):
+                results_directory = (
+                    Path(temp_dir)
+                    / 'olc_webportalv2'
+                    / 'static'
+                    / 'ajax'
+                    / 'filezone'
+                    / str(request.pk)
+                )
+                results_directory.mkdir(parents=True)
+                with patch(
+                    'olc_webportalv2.filezone.tasks.shutil.rmtree',
+                    side_effect=PermissionError('permission denied'),
+                ):
+                    with self.assertLogs(
+                        'olc_webportalv2.filezone.tasks',
+                        level='ERROR',
+                    ):
+                        deleted = purge_expired_searches.run()
+
+                self.assertEqual(deleted, 0)
+                self.assertTrue(results_directory.exists())
+                self.assertTrue(
+                    Regexes.objects.filter(pk=request.pk).exists()
+                )
+
+    @patch('olc_webportalv2.filezone.tasks.get_storage_client')
+    def test_missing_archive_is_not_a_purge_failure(self, get_storage):
+        storage = Mock()
+        storage.delete_object.side_effect = StorageServiceError(
+            404,
+            'archive not found',
+        )
+        get_storage.return_value = storage
+        request = Regexes.objects.create(status='Complete')
+        Regexes.objects.filter(pk=request.pk).update(
+            created_at=timezone.localdate() - timedelta(days=7)
+        )
+
+        self.assertEqual(purge_expired_searches.run(), 1)
+        self.assertFalse(Regexes.objects.filter(pk=request.pk).exists())
+        storage.delete_object.assert_called_once_with(
+            'filezone-archives',
+            f'filezone_request_{request.pk}.zip',
+        )
+
+    @patch('olc_webportalv2.filezone.tasks.get_storage_client')
+    def test_retains_record_when_archive_cleanup_fails(self, get_storage):
+        storage = Mock()
+        storage.delete_object.side_effect = StorageServiceError(
+            503,
+            'storage unavailable',
+        )
+        get_storage.return_value = storage
+        request = Regexes.objects.create(status='Complete')
+        Regexes.objects.filter(pk=request.pk).update(
+            created_at=timezone.localdate() - timedelta(days=7)
+        )
+
+        with self.assertLogs(
+            'olc_webportalv2.filezone.tasks',
+            level='ERROR',
+        ):
+            deleted = purge_expired_searches.run()
+
+        self.assertEqual(deleted, 0)
+        self.assertTrue(Regexes.objects.filter(pk=request.pk).exists())
+
+
+class FileZoneAjaxOutputTests(SimpleTestCase):
+    """Verify generated AJAX results use the shared static directory."""
+
+    def test_write_ajax_targets_static_root(self):
+        with TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir) / 'source'
+            static_root = Path(temp_dir) / 'staticfiles'
+            with override_settings(
+                ROOT_DIR=str(root_dir),
+                STATIC_ROOT=str(static_root),
+            ):
+                write_ajax({'data': []}, filezone_pk=17)
+
+            output_path = (
+                static_root
+                / 'ajax'
+                / 'filezone'
+                / '17'
+                / 'arrays.txt'
+            )
+            legacy_path = (
+                root_dir
+                / 'olc_webportalv2'
+                / 'static'
+                / 'ajax'
+                / 'filezone'
+                / '17'
+                / 'arrays.txt'
+            )
+            self.assertEqual(
+                json.loads(output_path.read_text(encoding='utf-8')),
+                {'data': []},
+            )
+            self.assertFalse(legacy_path.exists())
 
 
 class FileZoneViewTests(SimpleTestCase):

@@ -31,6 +31,13 @@ Only upload data you are authorized to process in the selected deployment.
 Ask the portal maintainers for the approved handling and retention policy for
 your data.
 
+## FileZone
+
+FileZone searches and their generated results are automatically deleted by
+daily maintenance after seven calendar days, regardless of status. This
+includes generated search-result files and downloadable ZIP archives; source
+files in blob storage are not deleted.
+
 ## Research Assembly
 
 The Assembly area has separate paths for:
