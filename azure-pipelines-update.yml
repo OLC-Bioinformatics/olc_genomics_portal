@@ -55,6 +55,14 @@ stages:
 
     - script: |
         chmod 600 "$(sshKey.secureFilePath)"
+        scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          -i "$(sshKey.secureFilePath)" -P "$(TARGET_SSH_PORT)" \
+          "$(Build.SourcesDirectory)/ci/configure-docker-address-pools.sh" \
+          "$(TARGET_SSH_USER)@$(TARGET_HOST):/tmp/configure-docker-address-pools.sh"
+        ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          -i "$(sshKey.secureFilePath)" -p "$(TARGET_SSH_PORT)" \
+          "$(TARGET_SSH_USER)@$(TARGET_HOST)" \
+          "sudo bash /tmp/configure-docker-address-pools.sh && sudo rm -f /tmp/configure-docker-address-pools.sh"
         ssh -o StrictHostKeyChecking=no -i "$(sshKey.secureFilePath)" -p "$(TARGET_SSH_PORT)" "$(TARGET_SSH_USER)@$(TARGET_HOST)" \
           "FOODPORT_ROOT_CA_B64=$(base64 -w 0 "$(rootCA.secureFilePath)") bash -s" <<'EOF'
           set -euo pipefail

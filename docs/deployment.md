@@ -34,11 +34,14 @@ repository `FoodPort/foodport-tf`, using its `dev-vm` or `full-infra`
 configuration. Pipeline access to that repository and the required Azure
 service connection must be authorized before running them.
 
-When `bootstrapRemoteVm=true` (the Dev pipeline default), the Dev pipeline
-installs GitHub CLI (`gh`) on the target VM as a host package. This does not
-authenticate to GitHub or provision a token; operators perform browser login
-separately. Setting `bootstrapRemoteVm=false` skips the host bootstrap and
-therefore skips this installation.
+The Dev and full-infrastructure bootstraps, Dev and full-infrastructure
+deployments, and direct production update configure Docker's default address
+pool as `172.28.0.0/16`, split into `/24` networks. This avoids the
+`172.21.0.0/16` VPN range routed through the FoodPort network appliance. The
+configuration preserves other Docker daemon settings and restarts Docker only
+when the setting changes, briefly interrupting containers. Existing Docker
+networks are not renumbered, so remove any pre-existing network that overlaps
+a routed VPN or on-premises range.
 
 The Dev pipeline's `AzureCLI@2` task authenticates through the
 `CFDC-FoodPort-managed-identity` Azure DevOps service connection using

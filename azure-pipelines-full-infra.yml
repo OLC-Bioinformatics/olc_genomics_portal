@@ -388,6 +388,7 @@ stages:
         scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -P "${TARGET_SSH_PORT}" "$(tlsChain.secureFilePath)" "${TARGET_SSH_USER}@${TARGET_HOST}:/tmp/cloud-nuage-chain.pem"
         scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -P "${TARGET_SSH_PORT}" "$(sshKey.secureFilePath)" "${TARGET_SSH_USER}@${TARGET_HOST}:/tmp/portal_ssh_key"
         scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -P "${TARGET_SSH_PORT}" "$(Build.SourcesDirectory)/ci/github_ssh_config" "${TARGET_SSH_USER}@${TARGET_HOST}:/tmp/github_ssh_config"
+        scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -P "${TARGET_SSH_PORT}" "$(Build.SourcesDirectory)/ci/configure-docker-address-pools.sh" "${TARGET_SSH_USER}@${TARGET_HOST}:/tmp/configure-docker-address-pools.sh"
         if [ -n "${SSH_PUBLIC_KEY:-}" ]; then
           derived_pub=$(ssh-keygen -y -f "$(sshKey.secureFilePath)" 2>/tmp/sshkeygen.err || true)
           if [ -z "$derived_pub" ]; then
@@ -495,6 +496,8 @@ stages:
             docker compose version || true
             exit 1
           fi
+          sudo bash /tmp/configure-docker-address-pools.sh
+          sudo rm -f /tmp/configure-docker-address-pools.sh
 
           if ! command -v az >/dev/null 2>&1; then
             installer="\$(mktemp)"
@@ -607,6 +610,7 @@ stages:
         ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -p "${TARGET_SSH_PORT}" "${TARGET_SSH_USER}@${TARGET_HOST}" "sudo rm -rf '$REMOTE_DIR' && sudo mkdir -p '$REMOTE_DIR' && sudo chown ${TARGET_SSH_USER}:${TARGET_SSH_USER} '$REMOTE_DIR'"
         tar -C "$(Build.SourcesDirectory)" -cf - . | ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -p "${TARGET_SSH_PORT}" "${TARGET_SSH_USER}@${TARGET_HOST}" "tar -C '$REMOTE_DIR' -xvf -"
         scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -P "${TARGET_SSH_PORT}" "$(sshKey.secureFilePath)" "${TARGET_SSH_USER}@${TARGET_HOST}:/tmp/portal_ssh_key"
+        scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$(sshKey.secureFilePath)" -P "${TARGET_SSH_PORT}" "$(Build.SourcesDirectory)/ci/configure-docker-address-pools.sh" "${TARGET_SSH_USER}@${TARGET_HOST}:/tmp/configure-docker-address-pools.sh"
 
         if [ -z "${RAG_TRUSTED_SERVICE_TOKEN:-}" ] || \
            [ "$RAG_TRUSTED_SERVICE_TOKEN" = '$(RAG_TRUSTED_SERVICE_TOKEN)' ]; then
@@ -655,6 +659,8 @@ stages:
           "REMOTE_DIR=$safe_REMOTE_DIR TARGET_HOST=$safe_TARGET_HOST DJANGO_DEBUG=$safe_DJANGO_DEBUG NANOPORE_IMAGE=$safe_NANOPORE_IMAGE NANOPORE_NODE_AGENT_SKU=$safe_NANOPORE_NODE_AGENT_SKU REMOTE_SECRET_DIR=$safe_REMOTE_SECRET_DIR bash -s" <<'EOF'
           set -euo pipefail
           umask 077
+          sudo bash /tmp/configure-docker-address-pools.sh
+          sudo rm -f /tmp/configure-docker-address-pools.sh
 
           rag_token_file="$REMOTE_SECRET_DIR/rag_token"
           if [ ! -f "$rag_token_file" ]; then
