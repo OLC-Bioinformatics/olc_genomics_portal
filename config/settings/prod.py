@@ -427,6 +427,11 @@ beat_schedule = {
         "schedule": 30.0,
         "options": {"queue": "default"},
     },
+    "purge_expired_filezone_searches": {
+        "task": "olc_webportalv2.filezone.tasks.purge_expired_searches",
+        "schedule": crontab(hour=1),
+        "options": {"queue": "default"},
+    },
     "clean_old_media": {
         "task": "olc_webportalv2.cowbat.tasks.clean_old_media",
         "schedule": crontab(hour=1),

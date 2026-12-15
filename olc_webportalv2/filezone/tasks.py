@@ -4,16 +4,21 @@
 import base64
 import binascii
 import json
+import logging
 import os
 import pathlib
+import shutil
 import tempfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import timedelta
 from typing import List, Tuple
 
 # Third-party imports
 from celery import shared_task
+from django.conf import settings
 from django.db import DatabaseError
+from django.utils import timezone
 from sentry_sdk import capture_exception
 
 # Local imports
@@ -31,6 +36,8 @@ from olc_webportalv2.filezone.methods import (
     human_bytes,
 )
 from olc_webportalv2.filezone.models import ContainerName, Regexes
+
+logger = logging.getLogger(__name__)
 
 
 def find_containers() -> List[str]:
@@ -460,6 +467,84 @@ def locate_files(filezone_pk: int, debug=False):
     write_ajax(ajax_dict=file_ajax, filezone_pk=regexes.pk)
 
 
+@shared_task
+def purge_expired_searches():
+    """Delete FileZone searches and generated results after seven days."""
+    cutoff = timezone.localdate() - timedelta(days=7)
+    stale_pks = list(
+        Regexes.objects.filter(created_at__lte=cutoff).values_list(
+            'pk', flat=True
+        )
+    )
+    deleted = 0
+    skipped = 0
+    storage_client = get_storage_client() if stale_pks else None
+    for filezone_pk in stale_pks:
+        try:
+            for results_directory in _filezone_ajax_directories(filezone_pk):
+                if results_directory.is_symlink():
+                    results_directory.unlink()
+                elif results_directory.exists():
+                    shutil.rmtree(results_directory)
+
+            try:
+                storage_client.delete_object(
+                    'filezone-archives',
+                    f'filezone_request_{filezone_pk}.zip',
+                )
+            except StorageServiceError as exc:
+                if exc.status_code != 404:
+                    raise
+        except (OSError, StorageServiceError):
+            logger.exception(
+                'Could not remove generated results for expired FileZone '
+                'search %s; retaining its database record',
+                filezone_pk,
+            )
+            skipped += 1
+            continue
+
+        deleted_count, _ = Regexes.objects.filter(
+            pk=filezone_pk,
+            created_at__lte=cutoff,
+        ).delete()
+        deleted += deleted_count
+
+    logger.info(
+        'FileZone retention cutoff=%s deleted=%d skipped=%d',
+        cutoff,
+        deleted,
+        skipped,
+    )
+    return deleted
+
+
+def _filezone_ajax_directory(filezone_pk: int) -> pathlib.Path:
+    """Return the generated results directory for a search request."""
+    return (
+        pathlib.Path(str(settings.STATIC_ROOT))
+        / 'ajax'
+        / 'filezone'
+        / str(filezone_pk)
+    )
+
+
+def _filezone_ajax_directories(filezone_pk: int) -> Tuple[pathlib.Path, ...]:
+    """Return legacy source and shared-static result directories."""
+    return (
+        pathlib.Path(str(settings.ROOT_DIR))
+        / 'olc_webportalv2'
+        / 'static'
+        / 'ajax'
+        / 'filezone'
+        / str(filezone_pk),
+        pathlib.Path(str(settings.STATIC_ROOT))
+        / 'ajax'
+        / 'filezone'
+        / str(filezone_pk),
+    )
+
+
 def write_ajax(ajax_dict: dict, filezone_pk: int):
     """Write search results to the FileZone AJAX data file.
 
@@ -468,14 +553,9 @@ def write_ajax(ajax_dict: dict, filezone_pk: int):
         filezone_pk: Primary key of the Regexes search request.
 
     """
-    # Set the name of the path in which the JSON outputs are to be written
-    ajax_path = os.path.join(
-        'olc_webportalv2', 'static', 'ajax', 'filezone', str(filezone_pk)
-    )
-    # Create the folder as required
-    os.makedirs(ajax_path, exist_ok=True)
-    # Set the name of the file
-    json_path = os.path.join(ajax_path, 'arrays.txt')
+    ajax_path = _filezone_ajax_directory(filezone_pk)
+    ajax_path.mkdir(parents=True, exist_ok=True)
+    json_path = ajax_path / 'arrays.txt'
     # Use the json library to write the dictionary to file
     with open(json_path, 'w', encoding='utf-8') as json_out:
         json.dump(ajax_dict, json_out)
