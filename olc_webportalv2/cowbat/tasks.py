@@ -3788,6 +3788,10 @@ def submit_nanopore_batch(self, sequencing_run_pk):
             manifest_prefix=manifest_prefix,
             control_blob=control_blob_name,
         )
+        command = (
+            f"export PATH={settings.NANOPORE_BATCH_RUNTIME_PATH}:$PATH; "
+            f"{command}"
+        )
         request_data = {
             "container": settings.NANOPORE_RAW_CONTAINER,
             "command_file": command,

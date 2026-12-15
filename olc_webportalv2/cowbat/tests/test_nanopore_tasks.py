@@ -421,6 +421,15 @@ class NanoporeDatabaseTaskTests(TestCase):
             },
         )
         command = submit.call_args.kwargs["command"]
+        self.assertTrue(
+            command.startswith(
+                "export PATH="
+                "/opt/micromamba/root/envs/poresippr/bin:"
+                "/opt/micromamba/bin:"
+                "/opt/ont/dorado/bin:"
+                "/usr/local/bin:/usr/bin:/bin:$PATH; wrapper --run "
+            )
+        )
         self.assertIn(
             '--manifest-prefix "nanopore-test/input/manifests/input-manifest-v"',
             command,

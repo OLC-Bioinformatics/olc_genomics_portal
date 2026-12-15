@@ -571,6 +571,15 @@ NANOPORE_BATCH_COMMAND = env(
         "--python /opt/micromamba/root/envs/poresippr/bin/python"
     ),
 )
+NANOPORE_BATCH_RUNTIME_PATH = env(
+    "NANOPORE_BATCH_RUNTIME_PATH",
+    default=(
+        "/opt/micromamba/root/envs/poresippr/bin:"
+        "/opt/micromamba/bin:"
+        "/opt/ont/dorado/bin:"
+        "/usr/local/bin:/usr/bin:/bin"
+    ),
+)
 NANOPORE_BATCH_VM_SIZE = env(
     "NANOPORE_BATCH_VM_SIZE", default="Standard_NV18ads_A10_v5"
 )
