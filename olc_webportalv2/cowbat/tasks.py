@@ -2530,6 +2530,27 @@ def get_batch_blast_results(blast_result_file, geneseekr_task):
     geneseekr_task.save()
 
 
+def _normalize_geneseekr_subject_id(subject_id, gene_targets):
+    """Map BLAST subject IDs back to the submitted FASTA target IDs."""
+    subject_id = str(subject_id or '').strip()
+    normalized_id = subject_id.replace('gb|', '').replace('|', '')
+    for candidate in (subject_id, normalized_id):
+        if candidate in gene_targets:
+            return candidate
+
+    if subject_id.startswith('gnl|BL_ORD_ID|'):
+        ordinal = subject_id.rsplit('|', 1)[-1]
+        index = int(ordinal) if ordinal.isdecimal() else -1
+    elif subject_id.isdecimal():
+        index = int(subject_id) - 1
+    else:
+        return normalized_id
+
+    if 0 <= index < len(gene_targets):
+        return gene_targets[index]
+    return normalized_id
+
+
 def get_batch_blast_hits(run_folder, geneseekr_task):
     """Parse BLAST hit files and replace matching GeneSeekr records.
 
@@ -2555,6 +2576,20 @@ def get_batch_blast_hits(run_folder, geneseekr_task):
         "query_sequence",
         "subject_sequence",
     ]
+    gene_targets = [
+        query.id
+        for query in SeqIO.parse(
+            StringIO(geneseekr_task.query_sequence or ''), "fasta"
+        )
+    ]
+    if not gene_targets:
+        gene_targets = list(geneseekr_task.gene_targets or [])
+    gene_hits = {
+        target: {seqid: 0.0 for seqid in geneseekr_task.seqids}
+        for target in gene_targets
+    }
+    mapped_targets = set()
+
     for seqid in geneseekr_task.seqids:
         results = glob(os.path.join(run_folder, f"{seqid}*.tsv"))[0]
 
@@ -2576,11 +2611,24 @@ def get_batch_blast_hits(run_folder, geneseekr_task):
 
             # Format contig name
             modified_contig_name = f"{seqid}_{blast_result.query_id}"
+            gene_name = _normalize_geneseekr_subject_id(
+                blast_result.subject_id, gene_targets
+            )
+            try:
+                percent_identity = float(blast_result.percent_match)
+            except (TypeError, ValueError):
+                percent_identity = 0.0
+            if gene_name in gene_hits:
+                mapped_targets.add(gene_name)
+                gene_hits[gene_name][seqid] = max(
+                    gene_hits[gene_name][seqid], percent_identity
+                )
 
             # Remove any previously populated versions
             TopBlastHit.objects.filter(
                 geneseekr_request=geneseekr_task,
                 contig_name=modified_contig_name,
+                gene_name=gene_name,
             ).delete()
 
             # Create a new TopBlastHit object
@@ -2592,9 +2640,7 @@ def get_batch_blast_hits(run_folder, geneseekr_task):
                 end_position=blast_result.query_end,
                 e_value=blast_result.evalue,
                 geneseekr_request=geneseekr_task,
-                gene_name=blast_result.subject_id.replace("gb|", "").replace(
-                    "|", ""
-                ),
+                gene_name=gene_name,
                 query_start_position=blast_result.subject_start,
                 query_end_position=blast_result.subject_end,
                 query_sequence_length=blast_result.subject_length,
@@ -2602,6 +2648,33 @@ def get_batch_blast_hits(run_folder, geneseekr_task):
 
             # Save the hit
             top_blast_hit.save()
+
+    if mapped_targets:
+        for seqid in geneseekr_task.seqids:
+            detail, _ = GeneSeekrDetail.objects.get_or_create(
+                geneseekr_request=geneseekr_task,
+                seqid=seqid,
+            )
+            detail_results = dict(detail.geneseekr_results or {})
+            for target in mapped_targets:
+                detail_results[target] = gene_hits[target][seqid]
+            detail.geneseekr_results = detail_results
+            detail.save(update_fields=['geneseekr_results'])
+
+        request_results = dict(geneseekr_task.geneseekr_results or {})
+        for target in mapped_targets:
+            hit_count = sum(
+                1
+                for identity in gene_hits[target].values()
+                if identity != 0.0
+            )
+            request_results[target] = (
+                100 * hit_count / len(geneseekr_task.seqids)
+                if geneseekr_task.seqids
+                else 0.0
+            )
+        geneseekr_task.geneseekr_results = request_results
+        geneseekr_task.save(update_fields=['geneseekr_results'])
 
 
 def _populate_benchmark_seqids(

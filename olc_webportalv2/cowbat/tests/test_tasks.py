@@ -29,6 +29,7 @@ from olc_webportalv2.cowbat.tasks import (
     clean_old_models,
     generate_download_link,
     get_batch_blast_hits,
+    get_batch_blast_results,
     handle_incomplete_tasks,
     handle_successful_tasks,
     handle_task_completion,
@@ -41,6 +42,7 @@ from olc_webportalv2.cowbat.tasks import (
     submit_batch,
 )
 from olc_webportalv2.geneseekr.models import (
+    GeneSeekrDetail,
     GeneSeekrRequest,
     ProkkaRequest,
     TopBlastHit,
@@ -668,6 +670,77 @@ class RunCowbatBatchTests(TestCase):
         self.assertEqual(hit.gene_name, "ACC123")
         self.assertEqual(hit.query_coverage, 100)
         self.assertEqual(hit.percent_identity, 99.0)
+
+    def test_geneseekr_numeric_subject_id_updates_gene_results(self):
+        target = 'CP007492.1:1216156-1216914'
+        request = GeneSeekrRequest.objects.create(
+            user=self.user,
+            seqids=['SEQ-1'],
+            query_sequence=f'>{target}\nACGT',
+        )
+        columns = [
+            'query_id',
+            'subject_id',
+            'positives',
+            'mismatches',
+            'gaps',
+            'evalue',
+            'bit_score',
+            'subject_length',
+            'alignment_length',
+            'query_start',
+            'query_end',
+            'subject_start',
+            'subject_end',
+            'percent_match',
+            'query_sequence',
+            'subject_sequence',
+        ]
+        values = [
+            'Contig-1',
+            '1',
+            '10',
+            '0',
+            '0',
+            '0',
+            '50',
+            '4',
+            '4',
+            '1',
+            '4',
+            '1',
+            '4',
+            '99.0',
+            'ACGT',
+            'ACGT',
+        ]
+
+        with tempfile.TemporaryDirectory() as run_folder:
+            blast_summary = os.path.join(
+                run_folder, 'geneseekr_blastn.csv'
+            )
+            with open(blast_summary, 'w', encoding='utf-8') as summary:
+                summary.write(f'Strain,{target}\nSEQ-1,0.0\n')
+
+            report_path = os.path.join(
+                run_folder, 'SEQ-1_blastn_geneseekr.tsv'
+            )
+            with open(report_path, 'w', encoding='utf-8') as report:
+                report.write('\t'.join(columns) + '\n')
+                report.write('\t'.join(values) + '\n')
+
+            get_batch_blast_results(blast_summary, request)
+            get_batch_blast_hits(run_folder, request)
+
+        hit = TopBlastHit.objects.get(geneseekr_request=request)
+        detail = GeneSeekrDetail.objects.get(
+            geneseekr_request=request,
+            seqid='SEQ-1',
+        )
+        request.refresh_from_db()
+        self.assertEqual(hit.gene_name, target)
+        self.assertEqual(detail.geneseekr_results[target], 99.0)
+        self.assertEqual(request.geneseekr_results[target], 100.0)
 
     def test_generate_download_link_requests_read_access(self):
         blob_service = mock.Mock()
