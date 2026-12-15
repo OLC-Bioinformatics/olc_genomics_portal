@@ -309,7 +309,7 @@ class NanoporeLatestResultTests(APITestCase):
         self.assertEqual(blob_client.create_transfer_url.call_count, 1)
         transfer_args = blob_client.create_transfer_url.call_args
         self.assertEqual(
-            transfer_args.args[:2], ("nanopore-results", "download")
+            transfer_args.args[:2], ("nanopore-results", "read")
         )
         self.assertEqual(
             transfer_args.kwargs["name"],
@@ -356,6 +356,10 @@ class NanoporeLatestResultTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["generation"], 2)
         self.assertEqual(response.data["url"], "https://storage/iteration")
+        self.assertEqual(
+            blob_client.create_transfer_url.call_args.args[:2],
+            ("nanopore-results", "read"),
+        )
 
 
 class NanoporeRunDetailRetryTests(APITestCase):
