@@ -17,6 +17,10 @@ variable "location" {
   type = string
 }
 
+variable "source_image_version" {
+  type = string
+}
+
 variable "image_version" {
   type = string
 }
@@ -97,7 +101,7 @@ source "azure-arm" "nanopore" {
   image_publisher = "Canonical"
   image_offer     = "ubuntu-24_04-lts"
   image_sku       = "server"
-  image_version   = "latest"
+  image_version   = var.source_image_version
 
   vm_size = var.build_vm_size
 

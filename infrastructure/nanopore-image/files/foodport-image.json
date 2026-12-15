@@ -1,7 +1,7 @@
 {
   "image": "nanopore",
   "environment": "development",
-  "image_version": "0.0.17",
+  "image_version": "0.0.18",
   "operating_system": "Ubuntu 24.04",
   "purpose": "FoodPort Nanopore Azure Batch image",
   "build_stage": "poresippr-runtime",

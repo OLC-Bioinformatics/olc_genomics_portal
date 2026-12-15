@@ -355,6 +355,7 @@ PORESIPPR_MANIFEST="/etc/foodport/poresippr-runtime.json"
 PORESIPPR_ENVIRONMENT_NAME="poresippr"
 PORESIPPR_ENVIRONMENT="${MAMBA_ROOT_PREFIX}/envs/${PORESIPPR_ENVIRONMENT_NAME}"
 PORESIPPR_BIN_DIRECTORY="${PORESIPPR_ENVIRONMENT}/bin"
+PORESIPPR_PYTHON="${PORESIPPR_BIN_DIRECTORY}/python"
 PORESIPPR_PACKAGE_MANIFEST="/opt/ont/manifests/poresippr-conda-list.txt"
 PORESIPPR_EXPLICIT_MANIFEST="/opt/ont/manifests/poresippr-conda-explicit.txt"
 PORESIPPR_ENVIRONMENT_FILE="/opt/ont/manifests/poresippr-environment.yml"
@@ -858,6 +859,22 @@ if [[ ! -x "$FOODPORT_TASK_WRAPPER" ]] ||
   echo "FoodPort Nanopore task wrapper is missing or not executable" >&2
   exit 1
 fi
+
+expected_task_launcher="exec \"${PORESIPPR_PYTHON}\" \"${FOODPORT_TASK_WRAPPER}\" \"\$@\""
+if ! grep -Fqx \
+    "$expected_task_launcher" \
+    "$FOODPORT_TASK_COMMAND"; then
+  echo "FoodPort task launcher does not use the PoreSippR Python" >&2
+  exit 1
+fi
+
+PATH="/usr/bin:/bin" \
+  "$FOODPORT_TASK_COMMAND" \
+  --version \
+  >/dev/null
+
+"$PORESIPPR_PYTHON" \
+  -c 'from azure.storage.blob import BlobServiceClient, ContainerClient'
 
 if grep -Eq \
     '&(amp|gt|lt);' \
