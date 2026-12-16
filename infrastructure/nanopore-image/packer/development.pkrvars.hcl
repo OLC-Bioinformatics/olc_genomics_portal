@@ -1,6 +1,7 @@
-subscription_id = "dcdc7934-5cce-43de-a6ed-22e2e163c2e1"
-location        = "Canada Central"
-image_version   = "0.0.17"
+subscription_id      = "dcdc7934-5cce-43de-a6ed-22e2e163c2e1"
+location             = "Canada Central"
+source_image_version = "24.04.202609040"
+image_version        = "0.0.18"
 
 build_resource_group = "CFDC-FoodPort-Batch-rg"
 

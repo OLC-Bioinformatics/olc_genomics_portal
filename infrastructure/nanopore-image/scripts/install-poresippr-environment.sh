@@ -134,6 +134,7 @@ import pysam
 import pytest
 import requests
 import yaml
+from azure.storage.blob import BlobServiceClient, ContainerClient
 
 print("Python package imports succeeded")
 
@@ -144,6 +145,7 @@ for package_name in (
     "pytest",
     "requests",
     "PyYAML",
+    "azure-storage-blob",
 ):
     print(
         "{0}: {1}".format(

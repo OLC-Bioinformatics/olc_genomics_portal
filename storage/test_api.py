@@ -57,6 +57,20 @@ class StorageApiTests(unittest.TestCase):
         self.assertEqual(response.json["items"][0]["size"], 4)
         self.provider.list_objects.assert_called_once_with("reads", None)
 
+    def test_head_object_preserves_blob_size_in_content_length(self):
+        response = self.client.head(
+            "/v1/containers/reads/objects/sample.fastq",
+            headers=self.headers,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Content-Length"], "4")
+        self.assertEqual(response.data, b"")
+        self.provider.get_object.assert_called_once_with(
+            "reads",
+            "sample.fastq",
+        )
+
     def test_paginated_object_listing_uses_storage_continuation_token(self):
         self.provider.list_objects_page.return_value = {
             "items": [{"name": "sample.fastq"}],

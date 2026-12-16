@@ -158,13 +158,19 @@ def create_app(provider=None, token=None):
             return "", 204
         if request.method == "HEAD":
             record = storage.get_object(container, name)
-            return "", 200, {
-                "Content-Length": str(record.get("size") or 0),
-                "Last-Modified": record.get("last_modified") or "",
-                "ETag": record.get("etag") or "",
-                "Content-Type": record.get("content_type") or "application/octet-stream",
-                "Content-MD5": record.get("content_md5") or "",
-            }
+            return Response(
+                status=200,
+                headers={
+                    "Content-Length": str(record.get("size") or 0),
+                    "Last-Modified": record.get("last_modified") or "",
+                    "ETag": record.get("etag") or "",
+                    "Content-Type": (
+                        record.get("content_type")
+                        or "application/octet-stream"
+                    ),
+                    "Content-MD5": record.get("content_md5") or "",
+                },
+            )
         properties, chunks = storage.download_object(container, name)
         content_type = getattr(
             getattr(properties, "content_settings", None),

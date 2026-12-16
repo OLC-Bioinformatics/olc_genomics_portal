@@ -13,5 +13,6 @@ dependencies:
   - pandas
   - pyyaml
   - requests
+  # Required by the cloud-storage adapter in foodport-nanopore-task.
   - azure-storage-blob
   - pytest

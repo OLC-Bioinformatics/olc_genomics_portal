@@ -12,6 +12,38 @@
 </div>
 {% endif %}
 
+{% if gene_result_summary %}
+<section class="mb-4" aria-labelledby="gene-results-heading">
+    <h2 class="h5" id="gene-results-heading">{% trans "Gene Search Results" %}</h2>
+    <p>{% blocktrans with count=gene_result_count %}Gene analysis returned {{ count }} hit records. The report archive contains the full per-sample results.{% endblocktrans %}</p>
+    <div class="table-responsive">
+        <table class="table table-hover">
+            <thead>
+                <tr>
+                    <th>{% trans "Gene target" %}</th>
+                    <th>{% trans "BLAST hit records" %}</th>
+                    <th>{% trans "Best identity (%)" %}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for gene_result in gene_result_summary %}
+                <tr>
+                    <td>{{ gene_result.target }}</td>
+                    <td>{{ gene_result.hit_count }}</td>
+                    <td>{{ gene_result.best_identity|default_if_none:"N/A"|floatformat:"-2" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if primer_validator_request.report_download_link %}
+    <a href="{{ primer_validator_request.report_download_link }}" class="btn btn-outline-dark" role="button">
+        <i class="fas fa-download"></i> {% trans "Download full gene report archive" %}
+    </a>
+    {% endif %}
+</section>
+{% endif %}
+
 <table class="table table-hover display nowrap" style="width:100%">
     <thead>
         <tr>

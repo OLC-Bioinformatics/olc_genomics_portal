@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from django.http import HttpResponse
+from django.template.loader import render_to_string
 from django.test import RequestFactory
 
 from olc_webportalv2.primer_finder.forms import ValidatorTargetFormSetFactory
@@ -130,7 +131,15 @@ class ValidatorHistoryViewTests(unittest.TestCase):
             '/primer_finder/primer_validator_results/435/'
         )
         request.user = SimpleNamespace(is_authenticated=True)
-        validator_request = SimpleNamespace(pk=435, summary='{}')
+        validator_request = SimpleNamespace(
+            pk=435,
+            summary='{}',
+            gene_results=[
+                {'target': 'invA', 'identity': '98.5'},
+                {'target': 'invA', 'identity': '99.0'},
+                {'target': 'stn', 'identity': None},
+            ],
+        )
         filter_panels.return_value = []
         filter_primers.return_value = []
         get_object.return_value = validator_request
@@ -151,7 +160,46 @@ class ValidatorHistoryViewTests(unittest.TestCase):
         )
         self.assertIs(args[2]['primer_validator_request'], validator_request)
         self.assertNotIn('sample_results', args[2])
+        self.assertEqual(
+            args[2]['gene_result_summary'],
+            [
+                {'target': 'invA', 'hit_count': 2, 'best_identity': 99.0},
+                {'target': 'stn', 'hit_count': 1, 'best_identity': None},
+            ],
+        )
+        self.assertEqual(args[2]['gene_result_count'], 3)
         self.assertFalse(kwargs)
+
+    def test_validator_results_template_displays_gene_summary(self):
+        html = render_to_string(
+            'primer_finder/validator_results.html',
+            {
+                'primer_validator_request': SimpleNamespace(
+                    project_name='gene-results',
+                    gene_exclusion_note='',
+                    report_download_link='https://example.test/gene-reports',
+                ),
+                'gene_result_summary': [
+                    {
+                        'target': 'CP007492.1:1216156-1216914',
+                        'hit_count': 212,
+                        'best_identity': 100.0,
+                    },
+                ],
+                'gene_result_count': 212,
+                'primers': [],
+                'clean_primers': {},
+                'mismatch_details': {},
+                'panels': [],
+                'genera': [],
+            },
+        )
+
+        self.assertIn('Gene Search Results', html)
+        self.assertIn('CP007492.1:1216156-1216914', html)
+        self.assertIn('212', html)
+        self.assertIn('Download full gene report archive', html)
+        self.assertIn('https://example.test/gene-reports', html)
 
 
 class VerifierHistoryViewTests(unittest.TestCase):

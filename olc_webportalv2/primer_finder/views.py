@@ -554,6 +554,36 @@ def primer_validator_results(
                 if clean_primer[:1].isdigit():
                     clean_primer = 'a' + clean_primer
         clean_primers[primer] = clean_primer
+    gene_result_summary = {}
+    for result in validator_request.gene_results or []:
+        if not isinstance(result, dict):
+            continue
+        target = result.get('target') or result.get('hit')
+        if not target:
+            continue
+        target = str(target)
+        summary = gene_result_summary.setdefault(
+            target,
+            {'target': target, 'hit_count': 0, 'best_identity': None},
+        )
+        summary['hit_count'] += 1
+        identity_value = result.get('identity')
+        if identity_value is None:
+            continue
+        try:
+            identity = float(identity_value)
+        except (TypeError, ValueError):
+            continue
+        if (
+            summary['best_identity'] is None
+            or identity > summary['best_identity']
+        ):
+            summary['best_identity'] = identity
+
+    gene_result_summary = sorted(
+        gene_result_summary.values(),
+        key=lambda result: result['target'].casefold(),
+    )
     return render(
         request,
         'primer_finder/validator_results.html',
@@ -566,6 +596,10 @@ def primer_validator_results(
                 {panel.panel for panel in panel_set}, reverse=True
             ),
             'genera': sorted({panel.genus.lower() for panel in panel_set}),
+            'gene_result_summary': gene_result_summary,
+            'gene_result_count': sum(
+                result['hit_count'] for result in gene_result_summary
+            ),
         },
     )
 

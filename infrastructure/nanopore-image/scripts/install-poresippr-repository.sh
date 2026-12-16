@@ -192,8 +192,16 @@ sudo chmod 0755 \
   "$PORESIPPR_SCHEDULER"
 sudo chmod 0755 \
   "$FOODPORT_TASK_WRAPPER"
-sudo ln -sfn \
-  "$FOODPORT_TASK_WRAPPER" \
+sudo rm -f \
+  "$FOODPORT_TASK_COMMAND"
+sudo tee \
+  "$FOODPORT_TASK_COMMAND" \
+  >/dev/null <<EOF
+#!/bin/bash
+set -euo pipefail
+exec "${PORESIPPR_PYTHON}" "${FOODPORT_TASK_WRAPPER}" "\$@"
+EOF
+sudo chmod 0755 \
   "$FOODPORT_TASK_COMMAND"
 
 if [[ ! -f "$PORESIPPR_TEST" ]]; then
@@ -226,6 +234,20 @@ echo "Validating installed FoodPort task wrapper command-line interface"
 "$PORESIPPR_PYTHON" \
   "$FOODPORT_TASK_WRAPPER" \
   --help \
+  >/dev/null
+
+echo "Validating FoodPort task launcher with a system-only PATH"
+
+if ! grep -Fqx \
+    "exec \"${PORESIPPR_PYTHON}\" \"${FOODPORT_TASK_WRAPPER}\" \"\$@\"" \
+    "$FOODPORT_TASK_COMMAND"; then
+  echo "FoodPort task launcher does not use the PoreSippR Python" >&2
+  exit 1
+fi
+
+PATH="/usr/bin:/bin" \
+  "$FOODPORT_TASK_COMMAND" \
+  --version \
   >/dev/null
 
 sudo find \

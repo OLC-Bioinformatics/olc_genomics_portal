@@ -509,7 +509,7 @@ def _nanopore_blob_read_url(blob_client, container_name, blob_name):
     """
     return blob_client.create_transfer_url(
         container_name,
-        "download",
+        "read",
         name=blob_name,
         expires_in_seconds=900,
     )

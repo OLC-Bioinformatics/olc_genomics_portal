@@ -26,11 +26,11 @@ Image `0.0.13` is the accepted development image. It is not yet the production
 image: FoodPort Batch submission and durable Azure output publication remain to
 be integrated and operationally verified.
 
-The latest Packer configuration builds image `0.0.17` with PoreSippR-GUI
-commit `045baf1ba8372813e05bd981dd57886739e052df`. Its Packer build completed
-and published successfully, all 44 installed scheduler tests passed, and GPU
-acceptance passed on 2026-11-25. Keep FoodPort configured to the accepted
-`0.0.13` image until the separate API-to-Batch workflow checks are complete.
+The latest published image is `0.0.17`, built with PoreSippR-GUI commit
+`045baf1ba8372813e05bd981dd57886739e052df`. The source configuration now
+targets `0.0.18`; it makes the Batch task launcher explicitly use the
+PoreSippR Micromamba Python, which contains `azure-storage-blob`. Image `0.0.18`
+must be built and validated before updating FoodPort's `NANOPORE_IMAGE` setting.
 
 Image history:
 
@@ -48,7 +48,8 @@ Image history:
 0.0.11 Development image with updated Nanopore runtime metadata
 0.0.12 Development image iteration
 0.0.13 Accepted GPU image using the locally installed Dorado model directory
-0.0.14-0.0.17 Subsequent development builds; 0.0.17 passed GPU acceptance
+0.0.14-0.0.17 Subsequent development builds
+0.0.18 Pending build with an explicit Batch-wrapper Python launcher
 0.1.0  Planned first complete development image
 1.0.0  Planned first production-ready image
 ```
@@ -238,20 +239,24 @@ az account show \
 
 ### Ubuntu source
 
-The current Packer template uses:
+The Packer template pins the Marketplace source version in the variable file:
 
 ```hcl
 os_type         = "Linux"
 image_publisher = "Canonical"
 image_offer     = "ubuntu-24_04-lts"
 image_sku       = "server"
-image_version   = "latest"
+image_version   = var.source_image_version
 ```
 
-Because the NVIDIA GRID installer builds a DKMS module for the build kernel,
-using `latest` means the source kernel can change between builds. The final
-image validator confirms that the installed NVIDIA module version is correct
-and that its `vermagic` matches the running Packer build kernel.
+The development variable file currently uses `24.04.202609040`, the last
+known-good source image from the successful `0.0.17` build. That build used
+kernel `6.17.0-1022-azure`, on which NVIDIA GRID `570.237` installed
+successfully. The failed `0.0.18` build resolved `latest` to kernel
+`7.0.0-1020-azure`, where the same installer could not build its module.
+Keep the source image pinned for release builds, and update it only after
+validating NVIDIA driver compatibility. The final image validator confirms
+the installed NVIDIA module metadata matches the Packer build kernel.
 
 For stricter rebuild reproducibility, pin the Marketplace image version before
 creating a release candidate. If the source remains `latest`, retain the
@@ -295,14 +300,14 @@ shared_image_gallery_destination {
 
 ---
 
-## Development Variables for `0.0.17`
+## Development Variables for `0.0.18`
 
 The current development variable file is equivalent to:
 
 ```hcl
 subscription_id = "dcdc7934-5cce-43de-a6ed-22e2e163c2e1"
 location        = "Canada Central"
-image_version   = "0.0.17"
+image_version   = "0.0.18"
 
 build_resource_group = "CFDC-FoodPort-Batch-rg"
 
@@ -715,7 +720,8 @@ The configured runtime `PATH` is:
 
 This ordering ensures that `python`, `minimap2`, `samtools`, and `pod5` resolve
 from the PoreSippR environment, while `micromamba` and the stable Dorado command
-remain available.
+remain available. The Batch wrapper launcher uses the environment's absolute
+Python path because Azure Batch tasks need not inherit this image `PATH`.
 
 ---
 
@@ -853,7 +859,7 @@ installed path before image `0.0.8` is accepted.
 
 ---
 
-## Image Validation for `0.0.17`
+## Image Validation for `0.0.18`
 
 `validate-image.sh` verifies all of the following.
 
@@ -893,7 +899,8 @@ installed path before image `0.0.8` is accepted.
 - exact runtime `PATH` from image metadata;
 - exact command resolution;
 - component versions;
-- required Python imports, including pytest;
+- required Python imports, including pytest and Azure Blob SDK;
+- task wrapper invocation through the PoreSippR environment Python;
 - package and explicit manifests;
 - required packages in the retained package manifest;
 - Micromamba TLS-exception metadata; and
@@ -1568,16 +1575,16 @@ after metadata generation or an incorrect installed path.
 The installed repository is owned by `root:root`. Use the non-mutating
 `compile()` validation and set `PYTHONDONTWRITEBYTECODE=1` for CLI validation.
 
-### Runtime command resolves outside the PoreSippR environment
+### Batch wrapper uses the wrong Python interpreter
 
-Confirm the runtime `PATH` begins with:
+Confirm `/usr/local/bin/foodport-nanopore-task` explicitly invokes:
 
 ```text
-/opt/micromamba/root/envs/poresippr/bin
+ /opt/micromamba/root/envs/poresippr/bin/python
 ```
 
-and compare it with `.poresippr.runtime_bin_path` in
-`/etc/foodport/image.json`.
+Then run the wrapper with a system-only `PATH`; the image validation performs
+this check and verifies that the PoreSippR Python can import `azure.storage.blob`.
 
 ### Gallery version already exists
 
@@ -1615,7 +1622,8 @@ Review the build log before deleting resources manually.
 0.0.5  Corrected Samtools indexing and strengthened scheduler acceptance
 0.0.6-0.0.12 Development image iterations
 0.0.13 Accepted standalone GPU image
-0.0.14-0.0.17 Development image iterations; 0.0.17 passed GPU acceptance
+0.0.14-0.0.17 Development image iterations
+0.0.18 Pending Batch-wrapper interpreter fix
 0.1.0  First complete development image
 1.0.0  First production-ready image
 ```
