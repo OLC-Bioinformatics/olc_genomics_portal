@@ -47,6 +47,54 @@ class GeneSeekrFormTest(TestCase):
         self.assertEqual(seqid_list, ['2015-SEQ-0711', '2015-SEQ-0712'])
         self.assertEqual(query_sequence, '>fasta_name\nATCGACTGACTAGTCA')
 
+    def test_geneseekr_normalizes_colons_in_pasted_fasta_ids(self):
+        form = GeneSeekrForm(
+            {
+                'seqids': '2015-SEQ-0711',
+                'query_sequence': (
+                    '>CP007492.1:1216156-1216914 description\nACGT'
+                ),
+            }
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.cleaned_data['query_sequence'],
+            '>CP007492.1_1216156-1216914 description\nACGT',
+        )
+
+    def test_geneseekr_normalizes_colons_in_uploaded_fasta_ids(self):
+        form = GeneSeekrForm(
+            {'seqids': '2015-SEQ-0711'},
+            {
+                'query_file': SimpleUploadedFile(
+                    'query.fasta',
+                    b'>CP007492.1:1216156-1216914 description\nACGT\n',
+                )
+            },
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.cleaned_data['query_sequence'],
+            '>CP007492.1_1216156-1216914 description\nACGT\n',
+        )
+
+    def test_geneseekr_rejects_fasta_ids_that_collide_after_normalization(
+        self,
+    ):
+        form = GeneSeekrForm(
+            {
+                'seqids': '2015-SEQ-0711',
+                'query_sequence': (
+                    '>gene:target\nACGT\n>gene_target\nTGCA\n'
+                ),
+            }
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn('remain unique', str(form.errors))
+
     def test_nearest_neighbor_labels_are_translated_without_spaced_colons(self):
         with override('fr'):
             form = NearNeighborForm()

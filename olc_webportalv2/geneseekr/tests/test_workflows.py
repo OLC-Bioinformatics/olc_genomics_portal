@@ -121,7 +121,9 @@ class GeneSeekrWorkflowTests(TestCase):
             reverse('geneseekr:geneseekr_query'),
             {
                 'seqids': '2015-SEQ-0711',
-                'query_sequence': '>query\nACGT',
+                'query_sequence': (
+                    '>CP007492.1:1216156-1216914\nACGT'
+                ),
                 'name': 'Workflow query',
             },
         )
@@ -129,8 +131,32 @@ class GeneSeekrWorkflowTests(TestCase):
         request = GeneSeekrRequest.objects.get(user=self.user)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(request.status, 'Processing')
-        self.assertEqual(request.query_sequence, '>query\nACGT')
+        self.assertEqual(
+            request.query_sequence,
+            '>CP007492.1_1216156-1216914\nACGT',
+        )
         self.assertEqual(request.name, 'Workflow query')
+        self.assertEqual(run_task.apply_async.call_count, 1)
+
+    @mock.patch('olc_webportalv2.geneseekr.views.run_geneseekr')
+    def test_query_upload_is_stored_with_normalized_fasta_ids(self, run_task):
+        response = self.client.post(
+            reverse('geneseekr:geneseekr_query'),
+            {
+                'seqids': '2015-SEQ-0711',
+                'query_file': SimpleUploadedFile(
+                    'query.fasta',
+                    b'>CP007492.1:1216156-1216914\nACGT\n',
+                ),
+            },
+        )
+
+        request = GeneSeekrRequest.objects.get(user=self.user)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            request.query_sequence,
+            '>CP007492.1_1216156-1216914\nACGT\n',
+        )
         self.assertEqual(run_task.apply_async.call_count, 1)
 
     def test_processing_page_saves_new_email(self):

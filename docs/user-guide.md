@@ -77,6 +77,10 @@ field or upload a FASTA file, but do not use both. Each selected sequence ID
 must exist in the portal catalog, and query sequences may contain only
 `A`, `C`, `G`, `T`, and `N`.
 
+Colons in FASTA identifier tokens are converted to underscores before BLAST;
+descriptions and sequence text are unchanged. A request is rejected if this
+conversion would make two different identifiers identical.
+
 The request page provides status and, when complete, links to the BLAST and
 sequence-by-sequence reports.
 
