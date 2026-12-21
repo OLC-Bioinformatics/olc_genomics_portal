@@ -37,6 +37,7 @@ from olc_webportalv2.common.benchmarks import (
     select_benchmark_blob,
     validate_benchmark_panel,
 )
+from olc_webportalv2.common.fasta import normalize_blast_fasta_identifier
 
 # Portal-specific imports
 from olc_webportalv2.common.methods import (
@@ -1311,10 +1312,9 @@ def _prepare_validator_analysis(*, validator_request_pk):
 
 def _upload_validator_gene_targets(*, container_name, request):
     """Normalize pasted/uploaded target references for GeneSeekr."""
-    seen = set()
     record_count = 0
 
-    def add_record(output, header, sequence):
+    def add_record(output, target_pk, header, sequence):
         nonlocal record_count
         sequence = ''.join(str(sequence or '').split()).upper()
         header = str(header or '').strip().lstrip('>')
@@ -1328,15 +1328,19 @@ def _upload_validator_gene_targets(*, container_name, request):
                 f'Gene reference {header} contains invalid bases: '
                 f'{", ".join(invalid_bases)}'
             )
-        identifier = header.split(None, 1)[0]
-        unique_id = identifier
-        suffix = 2
-        while unique_id in seen:
-            unique_id = f'{identifier}__{suffix}'
-            suffix += 1
-        seen.add(unique_id)
-        output.write(f'>{unique_id}\n{sequence}\n')
+        source_identifier = normalize_blast_fasta_identifier(
+            header.split(None, 1)[0]
+        )
         record_count += 1
+        identifier = f'vtarget_{target_pk}_{record_count}'
+        if len(identifier) > 50:
+            raise ValueError(
+                f'Gene reference identifier exceeds the BLAST limit: '
+                f'{identifier}'
+            )
+        output.write(
+            f'>{identifier} {source_identifier}\n{sequence}\n'
+        )
 
     targets = ValidatorTarget.objects.filter(
         sample__validator_request=request
@@ -1359,6 +1363,7 @@ def _upload_validator_gene_targets(*, container_name, request):
                             parsed_any = True
                             add_record(
                                 output,
+                                target.pk,
                                 f'{prefix}__{record.id}',
                                 str(record.seq),
                             )
@@ -1368,7 +1373,7 @@ def _upload_validator_gene_targets(*, container_name, request):
                                 f'{target.name}.'
                             )
                     else:
-                        add_record(output, prefix, pasted)
+                        add_record(output, target.pk, prefix, pasted)
 
                 reference_fasta = target.reference_fasta
                 if reference_fasta:
@@ -1379,6 +1384,7 @@ def _upload_validator_gene_targets(*, container_name, request):
                                 parsed_any = True
                                 add_record(
                                     output,
+                                    target.pk,
                                     f'{prefix}__{record.id}',
                                     str(record.seq),
                                 )
@@ -1460,6 +1466,7 @@ def _create_validator_gene_task_command(
     sequences = posixpath.join(run_directory, 'sequences')
     targets = posixpath.join(run_directory, 'targets')
     reports = posixpath.join(run_directory, 'reports')
+    raw_reports = posixpath.join(reports, 'raw')
     parts = [
         'source $CONDA/activate /envs/cowbat',
         'set -euo pipefail',
@@ -1504,6 +1511,12 @@ def _create_validator_gene_task_command(
             ),
             f'GeneSeekr blastn -u -s {shlex.quote(sequences)} '
             f'-t {shlex.quote(targets)} -r {shlex.quote(reports)}',
+            f'mkdir -p {shlex.quote(raw_reports)}',
+            (
+                f'find {shlex.quote(sequences)} -type f '
+                "-name '*_blastn_geneseekr.tsv' "
+                f'-exec cp --parents {{}} {shlex.quote(raw_reports)} \\;'
+            ),
             f'mkdir -p {mount_dir}/reports/gene',
             f'cp -R {shlex.quote(reports)}/. {mount_dir}/reports/gene/',
         )
@@ -1511,9 +1524,18 @@ def _create_validator_gene_task_command(
     return ' && '.join(parts)
 
 
-def _normalize_gene_reports(gene_reports):
+def _normalize_gene_reports(gene_reports, target_labels=None):
     """Normalize GeneSeekr JSON, TSV, and CSV output records."""
     normalized = []
+    has_raw_blast_reports = any(
+        path.lower().endswith('_blastn_geneseekr.tsv')
+        for path in gene_reports
+    )
+    detailed_reports = {
+        path.lower()[:-len('_detailed.csv')] + '.csv'
+        for path in gene_reports
+        if path.lower().endswith('_detailed.csv')
+    }
     for report_path, contents in gene_reports.items():
         lower_path = report_path.lower()
         if lower_path.endswith('.json'):
@@ -1528,16 +1550,29 @@ def _normalize_gene_reports(gene_reports):
             for record in records:
                 if isinstance(record, dict):
                     normalized.append(
-                        _normalize_gene_record(report_path, record)
+                        _normalize_gene_record(
+                            report_path, record, target_labels
+                        )
                     )
         elif lower_path.endswith(('.tsv', '.csv')):
+            if lower_path in detailed_reports:
+                continue
             delimiter = '\t' if lower_path.endswith('.tsv') else ','
             try:
+                matrix_records = _normalize_gene_matrix_report(
+                    report_path, contents, target_labels
+                )
+                if matrix_records is not None:
+                    if not has_raw_blast_reports:
+                        normalized.extend(matrix_records)
+                    continue
                 records = csv.DictReader(
                     StringIO(contents), delimiter=delimiter
                 )
                 normalized.extend(
-                    _normalize_gene_record(report_path, record)
+                    _normalize_gene_record(
+                        report_path, record, target_labels
+                    )
                     for record in records
                 )
             except (csv.Error, TypeError):
@@ -1549,7 +1584,99 @@ def _normalize_gene_reports(gene_reports):
     return [record for record in normalized if record]
 
 
-def _normalize_gene_record(report_path, record):
+def _normalize_gene_matrix_report(report_path, contents, target_labels):
+    """Convert GeneSeekr's wide Strain-by-target matrices into hit records."""
+    reader = csv.reader(StringIO(contents))
+    headers = next(reader, None)
+    if not headers or headers[0].strip().lower() != 'strain':
+        return None
+
+    metrics = (
+        ('_percent_match', 'percent_match'),
+        ('_alignment_length', 'alignment_length'),
+        ('_subject_length', 'subject_length'),
+        ('_evalue', 'evalue'),
+        ('_positives', 'positives'),
+        ('_mismatches', 'mismatches'),
+        ('_gaps', 'gaps'),
+    )
+    detailed = report_path.lower().endswith('_detailed.csv')
+    records = []
+    for row in reader:
+        if not row or not row[0].strip():
+            continue
+        query = row[0].strip()
+        if detailed:
+            hits = {}
+            occurrences = {}
+            for column_index, header in enumerate(headers[1:], start=1):
+                for suffix, metric in metrics:
+                    if not header.endswith(suffix):
+                        continue
+                    target_id = header[:-len(suffix)]
+                    occurrence_key = (target_id, metric)
+                    occurrence = occurrences.get(occurrence_key, 0)
+                    occurrences[occurrence_key] = occurrence + 1
+                    hit = hits.setdefault((target_id, occurrence), {})
+                    if column_index < len(row):
+                        hit[metric] = row[column_index]
+                    break
+            for (target_id, _hit_index), hit in hits.items():
+                try:
+                    identity = float(hit.get('percent_match', ''))
+                except (TypeError, ValueError):
+                    continue
+                if identity <= 0:
+                    continue
+                records.append(
+                    _normalize_gene_record(
+                        report_path,
+                        {
+                            'query': query,
+                            'target': target_id,
+                            **hit,
+                        },
+                        target_labels,
+                    )
+                )
+        else:
+            for column_index, target_id in enumerate(headers[1:], start=1):
+                if column_index >= len(row):
+                    continue
+                try:
+                    identity = float(row[column_index])
+                except (TypeError, ValueError):
+                    continue
+                if identity <= 0:
+                    continue
+                records.append(
+                    _normalize_gene_record(
+                        report_path,
+                        {
+                            'query': query,
+                            'target': target_id,
+                            'percent_match': row[column_index],
+                        },
+                        target_labels,
+                    )
+                )
+    return records
+
+
+def _normalize_gene_target(target, target_labels):
+    if not target or not target_labels:
+        return target
+    parts = str(target).split('_', 2)
+    if (
+        len(parts) == 3
+        and parts[0] == 'vtarget'
+        and parts[1].isdigit()
+    ):
+        return target_labels.get(parts[1], target)
+    return target
+
+
+def _normalize_gene_record(report_path, record, target_labels=None):
     """Map GeneSeekr field-name variants to the report-analysis contract."""
 
     def value(*names):
@@ -1561,10 +1688,19 @@ def _normalize_gene_record(report_path, record):
     return {
         'report': report_path,
         'query': value(
-            'query', 'Query', 'query_id', 'sequence', 'Sequence', 'seqid'
+            'query',
+            'Query',
+            'query_id',
+            'sequence',
+            'Sequence',
+            'seqid',
+            'Strain',
         ),
-        'target': value(
-            'target', 'Target', 'subject_id', 'gene', 'Gene', 'reference'
+        'target': _normalize_gene_target(
+            value(
+                'target', 'Target', 'subject_id', 'gene', 'Gene', 'reference'
+            ),
+            target_labels,
         ),
         'hit': value(
             'hit', 'Hit', 'subject', 'Subject', 'subject_id', 'match'
@@ -1956,7 +2092,15 @@ def post_validator_run(
         validator_request.gene_report = json.dumps(
             gene_reports, sort_keys=True
         )
-        validator_request.gene_results = _normalize_gene_reports(gene_reports)
+        target_labels = {
+            str(target.pk): f'{target.sample.name}__{target.name}'
+            for target in ValidatorTarget.objects.filter(
+                sample__validator_request=validator_request
+            ).select_related('sample')
+        }
+        validator_request.gene_results = _normalize_gene_reports(
+            gene_reports, target_labels=target_labels
+        )
         validator_request.validator_original_report = validator_request.report
         salmonella_classification = validator_request.samples.filter(
             classification_rule='salmonella'

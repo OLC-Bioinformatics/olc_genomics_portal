@@ -32,6 +32,9 @@ from olc_webportalv2.primer_finder.tasks import (
     _validator_vm_sizes,
     post_validator_run,
 )
+from olc_webportalv2.primer_finder.validator_gene_reports import (
+    categorize_gene_hit_details,
+)
 from olc_webportalv2.users.models import User
 
 
@@ -80,9 +83,15 @@ class PrimerValidatorTaskTests(TestCase):
     def test_gene_targets_are_normalized_and_duplicate_fasta_ids_are_unique(
         self,
     ):
-        self.add_target(
-            gene_sequence='>reference description\nac gt\n>reference\nNNnn\n'
+        target = self.add_target(
+            name='LM_NEW_Reverse',
+            gene_sequence=(
+                '>CP007492.1:1216156-1216914 description\nac gt\n'
+                '>CP007492.1_1216156-1216914\nNNnn\n'
+            )
         )
+        target.sample.name = 'LM_OLC3'
+        target.sample.save(update_fields=['name'])
         storage = Mock()
         uploaded_files = []
         storage.upload_file.side_effect = (
@@ -104,12 +113,137 @@ class PrimerValidatorTaskTests(TestCase):
         storage.ensure_container.assert_called_once_with('primer-validator-1')
         storage.upload_file.assert_called_once()
         expected_fasta = (
-            '>sample__invA__reference\nACGT\n'
-            '>sample__invA__reference__2\nNNNN\n'
+            f'>vtarget_{target.pk}_1 '
+            'LM_OLC3__LM_NEW_Reverse__CP007492.1_1216156-1216914\nACGT\n'
+            f'>vtarget_{target.pk}_2 '
+            'LM_OLC3__LM_NEW_Reverse__CP007492.1_1216156-1216914\nNNNN\n'
         ).encode('utf-8')
+        fasta_headers = [
+            line[1:].split(None, 1)[0]
+            for line in expected_fasta.decode().splitlines()
+            if line.startswith('>')
+        ]
+        self.assertTrue(all(len(header) <= 50 for header in fasta_headers))
         self.assertEqual(
             uploaded_files,
             [expected_fasta],
+        )
+
+    def test_wide_geneseekr_reports_normalize_hits_and_target_names(self):
+        target = self.add_target()
+        identifier = f'vtarget_{target.pk}_1'
+        detailed_header = ','.join(
+            [
+                'Strain',
+                f'{identifier}_percent_match',
+                f'{identifier}_alignment_length',
+                f'{identifier}_subject_length',
+                f'{identifier}_evalue',
+                f'{identifier}_positives',
+                f'{identifier}_mismatches',
+                f'{identifier}_gaps',
+            ]
+        )
+        reports = _normalize_gene_reports(
+            {
+                'geneseekr_blastn.csv': (
+                    f'Strain,{identifier}\n'
+                    'BDS-LM001,0\n'
+                    'BDS-LM002,99.5\n'
+                ),
+                'geneseekr_blastn_detailed.csv': (
+                    f'{detailed_header}\n'
+                    f'BDS-LM001,{",".join(["-"] * 7)}\n'
+                    'BDS-LM002,99.5,100,120,1e-40,98,1,0\n'
+                ),
+            },
+            target_labels={str(target.pk): 'sample__invA'},
+        )
+
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(
+            (
+                reports[0]['query'],
+                reports[0]['target'],
+                reports[0]['identity'],
+                reports[0]['alignment_length'],
+                reports[0]['subject_length'],
+                reports[0]['evalue'],
+            ),
+            ('BDS-LM002', 'sample__invA', '99.5', '100', '120', '1e-40'),
+        )
+
+    def test_raw_geneseekr_hits_take_priority_over_wide_matrices(self):
+        target = self.add_target()
+        identifier = f'vtarget_{target.pk}_1'
+        fields = [
+            'query_id',
+            'subject_id',
+            'positives',
+            'mismatches',
+            'gaps',
+            'evalue',
+            'bit_score',
+            'subject_length',
+            'alignment_length',
+            'query_start',
+            'query_end',
+            'subject_start',
+            'subject_end',
+            'percent_match',
+            'query_sequence',
+            'subject_sequence',
+        ]
+        raw_report = (
+            '\t'.join(fields)
+            + '\n'
+            + '\t'.join(
+                [
+                    'contig_1',
+                    identifier,
+                    '11',
+                    '1',
+                    '0',
+                    '1e-20',
+                    '50',
+                    '12',
+                    '12',
+                    '1',
+                    '12',
+                    '1',
+                    '12',
+                    '91.67',
+                    'ATGTAACCCTAA',
+                    'ATGAAACCCTAA',
+                ]
+            )
+            + '\n'
+        )
+        reports = _normalize_gene_reports(
+            {
+                'reports/raw/BDS-LM001_blastn_geneseekr.tsv': raw_report,
+                'geneseekr_blastn.csv': (
+                    f'Strain,{identifier}\nBDS-LM001,100\n'
+                ),
+                'geneseekr_blastn_detailed.csv': (
+                    f'Strain,{identifier}_percent_match\nBDS-LM001,100\n'
+                ),
+            },
+            target_labels={str(target.pk): 'sample__invA'},
+        )
+
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0]['query'], 'contig_1')
+        self.assertEqual(reports[0]['target'], 'sample__invA')
+        self.assertEqual(reports[0]['query_start'], '1')
+        self.assertEqual(reports[0]['query_sequence'], 'ATGTAACCCTAA')
+        self.assertEqual(
+            reports[0]['raw']['subject_sequence'], 'ATGAAACCCTAA'
+        )
+        details = categorize_gene_hit_details(reports)
+        self.assertEqual(
+            details['BDS-LM001']['sample__invA'][0]['category'],
+            'INTERNAL_STOP',
         )
 
     def test_gene_target_upload_rejects_invalid_bases_before_storage(self):
@@ -222,6 +356,10 @@ class PrimerValidatorTaskTests(TestCase):
         self.assertIn(
             'mkdir -p $AZ_BATCH_NODE_MOUNTS_DIR/'
             'primer-validator-1/reports/gene',
+            command,
+        )
+        self.assertIn(
+            "-name '*_blastn_geneseekr.tsv' -exec cp --parents",
             command,
         )
 
