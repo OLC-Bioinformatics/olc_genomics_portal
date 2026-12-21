@@ -34,13 +34,13 @@ filelock==4.6.2 \
     --hash=sha256:0b1f2853ba8e2497316a5c8df19f02c2d658d3c4374a24206a5c8a0b071f874a \
     --hash=sha256:115d34506566898db8d5ff1e2a09a7a5714442ba3e85c9865bd8fa77d7ce3a05
     # via
-    #   -r requirements.in
+    #   -r rag/requirements.in
     #   huggingface-hub
     #   torch
 flask==3.1.3 \
     --hash=sha256:0ef0e52b8a9cd932855379197dd8f94047b359ca0a78695144304cb45f87c9eb \
     --hash=sha256:f4bcbefc124291925f1a26446da31a5178f9483862233b23c0c96a20701f670c
-    # via -r requirements.in
+    # via -r rag/requirements.in
 fsspec==2026.9.0 \
     --hash=sha256:0f08147951c8cb31d844c3547d631053b127863b60be04cf06e121333ee0e2fe \
     --hash=sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f
@@ -50,7 +50,7 @@ fsspec==2026.9.0 \
 gunicorn==27.0.1 \
     --hash=sha256:378b26b9a38adcf4592f28828233c1716acc55e833ea06bf48719782efaa0d10 \
     --hash=sha256:b1514965361c8b7e8107a80aa2a92636878df1ccfac6dd204a676426e04d9e3e
-    # via -r requirements.in
+    # via -r rag/requirements.in
 h11==0.16.0 \
     --hash=sha256:4e35b956cf45792e4caa5885e69fba00bdbc6ffafbfa020300e549b208ee5ff1 \
     --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
@@ -428,7 +428,7 @@ packaging==26.3 \
 pgvector==0.5.1 \
     --hash=sha256:94998a54b801b1075d623b8fa677fcb8210a7977b88f8e2203ab115c155af2e4 \
     --hash=sha256:ec5bcd5ffaefe6ecb2dcc9564ca921d284564b969183bc837a144604773af8ea
-    # via -r requirements.in
+    # via -r rag/requirements.in
 pluggy==1.7.0 \
     --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec \
     --hash=sha256:d1eaa46ebb595891b860ab086b4d09c8588af65ebd4361b8e8f4bb8920b90ba8
@@ -436,7 +436,7 @@ pluggy==1.7.0 \
 psycopg[binary]==3.3.10 \
     --hash=sha256:29583a16c32c3472839df753e4297ce1b02511b3b0204d7f8e90c53de6a1d972 \
     --hash=sha256:a0c6910e905c0bf28ece8a5c6374ecacdb21c32938dc376090add4b59b433440
-    # via -r requirements.in
+    # via -r rag/requirements.in
 psycopg-binary==3.3.10 \
     --hash=sha256:01925fafcb837c7cd85863918c691f7dd38cabeda33ca68dc555c129591e2887 \
     --hash=sha256:0337fd690ffd6f1ed4086b4f5325cc93079f477ebf802321f41df5a84843745d \
@@ -660,11 +660,11 @@ pygments==2.21.0 \
 pytest==9.2.0 \
     --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \
     --hash=sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b
-    # via -r requirements.in
+    # via -r rag/requirements.in
 python-dotenv==1.2.4 \
     --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc \
     --hash=sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0
-    # via -r requirements.in
+    # via -r rag/requirements.in
 pyyaml==6.0.5 \
     --hash=sha256:00c1e74dbc5ce2b78be70ec547d311b31b7598f8eb5b0375a5925431f7e6e71b \
     --hash=sha256:01bc28a0460b74fb5125d953cb8fcbccb5ecf56e8d8774d9f0f9e9e366181fb5 \
@@ -742,7 +742,7 @@ pyyaml==6.0.5 \
     --hash=sha256:f7e4db8e8cc1b38cdbf6cc86f0908b3c274fa72c069ddd883eccd85161d79cc2 \
     --hash=sha256:ffdb7956c5bca882b520fa9c5a1e48393211028b32bd2220b10f26d001d7ae03
     # via
-    #   -r requirements.in
+    #   -r rag/requirements.in
     #   huggingface-hub
     #   kernels
     #   transformers
@@ -998,7 +998,7 @@ scipy==1.18.1 \
 sentence-transformers==6.3.0 \
     --hash=sha256:a19acbf76a958817136ee4e89f90b483255d77f3dc9a7309814f7600592c450e \
     --hash=sha256:fb89d876edb6cb3a82b7a90f74bd7eb1118412ffabe56b249bd1884d35e705db
-    # via -r requirements.in
+    # via -r rag/requirements.in
 shellingham==1.5.4 \
     --hash=sha256:7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686 \
     --hash=sha256:8dbca0739d487e5bd35ab3ca4b36e11c4078f3a234bfce294b0a0291363404de
@@ -1074,7 +1074,7 @@ torch==2.16.0+cpu \
     --hash=sha256:fc6a184f7e39c7e06755d4a41947cd355207e9d604f8176c75def760c3cd431a \
     --hash=sha256:ff0b448062684d18dbe56ef1319f9e55d32b3a86ade27a6e9faf71f9aec4c1de
     # via
-    #   -r requirements.in
+    #   -r rag/requirements.in
     #   sentence-transformers
 tqdm==4.70.1 \
     --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73 \
@@ -1087,7 +1087,7 @@ transformers==5.27.1 \
     --hash=sha256:856be8089a0902c0f5e4fdeadd1b45ce214d91b1a4ade4fb7ad99d262e4e0c4f \
     --hash=sha256:fa82934c056b7cbec8f5db14b2a9ed6ea80ca9e61594f35e434ce208ed5f3ca8
     # via
-    #   -r requirements.in
+    #   -r rag/requirements.in
     #   sentence-transformers
 truststore==0.10.5 \
     --hash=sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd \
