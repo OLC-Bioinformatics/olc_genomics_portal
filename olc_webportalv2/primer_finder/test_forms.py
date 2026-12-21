@@ -39,6 +39,26 @@ class PrimerVerifierFormTests(SimpleTestCase):
         )
         self.assertEqual(form.cleaned_data['probe_sequence'], 'acgt')
 
+    def test_colons_in_primer_fasta_ids_are_canonicalized(self):
+        form = PrimerVerifierForm(
+            data={
+                'primer_sequences': (
+                    '>gene:region_F\nACGT\n>gene:region_R\nTGCA\n'
+                ),
+                'mismatches': '2',
+                'min_amplicon_size': '0',
+                'max_amplicon_size': '1500',
+                'range_buffer': '0',
+                'inclusivity_panel': ['listeria'],
+            }
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.cleaned_data['primer_sequences'],
+            '>gene_region-F\r\nACGT\r\n>gene_region-R\r\nTGCA\r\n',
+        )
+
     def test_fasta_validation_rejects_missing_pair_and_invalid_bases(self):
         form = PrimerVerifierForm(
             data={

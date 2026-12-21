@@ -162,15 +162,7 @@ def geneseekr_query(request):
             geneseekr_request = GeneSeekrRequest.objects.create(
                 user=request.user, seqids=seqids, benchmark=benchmark
             )
-            # Use pasted FASTA text or read the uploaded file.
-            if query_sequence != '':
-                geneseekr_request.query_sequence = query_sequence
-            else:
-                input_sequence_file = request.FILES['query_file']
-                # Reset the upload pointer before reading its contents.
-                input_sequence_file.seek(0)
-                input_sequence = input_sequence_file.read().decode('utf-8')
-                geneseekr_request.query_sequence = input_sequence
+            geneseekr_request.query_sequence = query_sequence
             geneseekr_request.status = 'Processing'
             geneseekr_request.save()
             run_geneseekr.apply_async(

@@ -16,6 +16,7 @@ from django.utils.translation import gettext_lazy as _
 
 # Local imports
 from olc_webportalv2.common.benchmarks import BENCHMARK_CHOICES
+from olc_webportalv2.common.fasta import normalize_blast_fasta_headers
 from olc_webportalv2.common.forms import (
     CompactLabelSuffixMixin,
     MultipleFileField,
@@ -236,6 +237,21 @@ class GeneSeekrForm(CompactLabelSuffixMixin, forms.Form):
                         )
                     )
 
+            try:
+                query_sequence = normalize_blast_fasta_headers(
+                    query_sequence
+                )
+            except ValueError:
+                self.add_error(
+                    'query_sequence',
+                    _(
+                        'FASTA identifiers must remain unique after '
+                        'replacing colons with underscores.'
+                    ),
+                )
+            else:
+                self.cleaned_data['query_sequence'] = query_sequence
+
             if num_sequences == 0:
                 raise forms.ValidationError(
                     _(
@@ -280,6 +296,20 @@ class GeneSeekrForm(CompactLabelSuffixMixin, forms.Form):
                     )
                     % num_nucleotides
                 )
+
+            try:
+                self.cleaned_data['query_sequence'] = (
+                    normalize_blast_fasta_headers(sequence_data)
+                )
+            except ValueError:
+                self.add_error(
+                    'query_file',
+                    _(
+                        'FASTA identifiers must remain unique after '
+                        'replacing colons with underscores.'
+                    ),
+                )
+
         self.cleaned_data['seqid_list'] = seqid_list
         return self.cleaned_data
 

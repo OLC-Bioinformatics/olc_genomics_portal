@@ -2356,6 +2356,13 @@ msgstr "Le fichier FASTA ne contient aucun enregistrement."
 msgid "FASTA record identifiers must be unique."
 msgstr "Les identifiants des enregistrements FASTA doivent être uniques."
 
+msgid ""
+"FASTA identifiers must remain unique after replacing colons with "
+"underscores."
+msgstr ""
+"Les identifiants FASTA doivent rester uniques après le remplacement des "
+"deux-points par des traits de soulignement."
+
 #: olc_webportalv2/primer_finder/forms.py:1168
 msgid "FASTA sequences may contain only A, C, G, T, or N."
 msgstr ""
